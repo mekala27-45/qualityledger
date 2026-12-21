@@ -64,7 +64,8 @@ impl Value {
         match self {
             Value::Null => String::new(),
             Value::Bool(b) => b.to_string(),
-            Value::Number(n) => format_number(*n),
+            // A display rounding step here could turn a negative amount into zero.
+            Value::Number(n) => n.to_string(),
             Value::Text(s) => s.clone(),
             Value::Array(_) | Value::Object(_) => self.to_compact(),
         }
@@ -247,18 +248,46 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
+    fn digits(&mut self) -> Result<(), String> {
+        let start = self.pos;
+        while matches!(self.peek(), Some('0'..='9')) {
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return Err(format!("expected digit at offset {}", start));
+        }
+        Ok(())
+    }
+
     fn number(&mut self) -> Result<Value, String> {
         let start = self.pos;
         if self.peek() == Some('-') {
             self.pos += 1;
         }
-        while matches!(self.peek(), Some(c) if c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')) {
+        if self.peek() == Some('0') {
             self.pos += 1;
+            if matches!(self.peek(), Some('0'..='9')) {
+                return Err(format!("leading zero at offset {}", start));
+            }
+        } else {
+            self.digits()?;
+        }
+        if self.peek() == Some('.') {
+            self.pos += 1;
+            self.digits()?;
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some('+' | '-')) {
+                self.pos += 1;
+            }
+            self.digits()?;
         }
         let text: String = self.chars[start..self.pos].iter().collect();
-        text.parse::<f64>()
-            .map(Value::Number)
-            .map_err(|_| format!("invalid number {} at offset {}", text, start))
+        match text.parse::<f64>() {
+            Ok(n) if n.is_finite() => Ok(Value::Number(n)),
+            _ => Err(format!("invalid number at offset {}", start)),
+        }
     }
 
     fn string(&mut self) -> Result<String, String> {
@@ -283,17 +312,21 @@ impl<'a> Parser<'a> {
                             // Surrogate pair.
                             if self.bump() == Some('\\') && self.bump() == Some('u') {
                                 let lo = self.hex4()?;
+                                if !(0xdc00..0xe000).contains(&lo) {
+                                    return Err("expected low surrogate".to_string());
+                                }
                                 let cp = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00);
-                                out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+                                out.push(char::from_u32(cp).ok_or("invalid surrogate pair")?);
                             } else {
                                 return Err("lone surrogate in string".to_string());
                             }
                         } else {
-                            out.push(char::from_u32(hi).unwrap_or('\u{fffd}'));
+                            out.push(char::from_u32(hi).ok_or("lone low surrogate")?);
                         }
                     }
                     other => return Err(format!("invalid escape {:?}", other)),
                 },
+                Some(c) if c < ' ' => return Err("unescaped control character".to_string()),
                 Some(c) => out.push(c),
             }
         }
@@ -332,6 +365,7 @@ impl<'a> Parser<'a> {
     fn object(&mut self) -> Result<Value, String> {
         self.expect('{')?;
         let mut fields = Vec::new();
+        let mut keys = std::collections::HashSet::new();
         self.skip_ws();
         if self.peek() == Some('}') {
             self.pos += 1;
@@ -340,6 +374,9 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_ws();
             let key = self.string()?;
+            if !keys.insert(key.clone()) {
+                return Err(format!("duplicate object key at offset {}", self.pos));
+            }
             self.skip_ws();
             self.expect(':')?;
             self.skip_ws();
@@ -392,5 +429,26 @@ mod tests {
     #[test]
     fn unicode_escape() {
         assert_eq!(parse(r#""A""#).unwrap(), Value::Text("A".into()));
+        assert_eq!(parse(r#""\ud83d\ude80""#).unwrap(), Value::Text("\u{1f680}".into()));
+        for bad in [
+            r#""\ud800\u0041""#,
+            r#""\ud800\ud800""#,
+            r#""\ud800\ue000""#,
+            r#""\ud800""#,
+            r#""\udc00""#,
+            "\"line\nbreak\"",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn json_numbers_follow_the_decimal_grammar() {
+        for bad in ["01", "-02", "-.1", "1.", "1.e2", "+3", "-", "2e", "3e+", "1e999"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        for valid in ["0", "-0", "-0.3", "1.02", "1e-7", "10E+2"] {
+            assert!(parse(valid).is_ok(), "{valid}");
+        }
     }
 }

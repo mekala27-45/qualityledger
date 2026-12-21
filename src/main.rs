@@ -12,10 +12,13 @@
 
 use qualityledger::config::parse_config;
 use qualityledger::eval;
-use qualityledger::history::{parse_history, trend};
+use qualityledger::history::{trend, HistoryEntry};
 use qualityledger::report::{to_html, to_json, to_markdown, Report};
 use qualityledger::table::{load, Format};
 use qualityledger::{run_check, trend_for};
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -131,6 +134,105 @@ fn validate(args: &[String]) -> ExitCode {
     }
 }
 
+fn history_entries(text: &str) -> io::Result<Vec<HistoryEntry>> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(i, line)| {
+            HistoryEntry::from_json_line(line).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("invalid entry on line {}", i + 1))
+            })
+        })
+        .collect()
+}
+
+fn append_history(path: &str, entry: &HistoryEntry) -> io::Result<Vec<HistoryEntry>> {
+    let prior = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut entries = history_entries(&prior)?;
+    let mut line = String::new();
+    if !prior.is_empty() && !prior.ends_with('\n') {
+        line.push('\n');
+    }
+    line.push_str(&entry.to_json_line());
+    line.push('\n');
+    // Never rewrite old runs, even when the write fails partway through.
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(line.as_bytes())?;
+    entries.push(entry.clone());
+    Ok(entries)
+}
+
+const REPORT_NAMES: [&str; 4] = ["report.md", "report.html", "report.json", "quarantine.json"];
+
+// Follow existing directories and symlinks before comparing paths. The output
+// directory and the history file may not exist on the first run.
+fn destination(path: &Path) -> io::Result<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        match part {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                resolved.push(name);
+                match resolved.symlink_metadata() {
+                    Ok(_) => resolved = resolved.canonicalize()?,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            _ => resolved.push(part.as_os_str()),
+        }
+    }
+    Ok(resolved)
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    if let (Ok(left), Ok(right)) = (a.metadata(), b.metadata()) {
+        use std::os::unix::fs::MetadataExt;
+        return left.dev() == right.dev() && left.ino() == right.ino();
+    }
+    #[cfg(windows)]
+    if a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) {
+        return true;
+    }
+    a == b
+}
+
+fn check_paths(data: &str, config: &str, history: Option<&str>, out: Option<&str>) -> io::Result<()> {
+    let mut reserved = vec![destination(Path::new(data))?, destination(Path::new(config))?];
+    let mut targets = Vec::new();
+    if let Some(path) = history {
+        targets.push(destination(Path::new(path))?);
+    }
+    if let Some(dir) = out {
+        let dir = destination(Path::new(dir))?;
+        for name in REPORT_NAMES {
+            targets.push(destination(&dir.join(name))?);
+        }
+    }
+    for target in targets {
+        if reserved.iter().any(|path| {
+            same_file(path, &target) || target.starts_with(path) || path.starts_with(&target)
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("conflicting input, history or report path: {}", target.display()),
+            ));
+        }
+        reserved.push(target);
+    }
+    Ok(())
+}
+
 fn check(args: &[String]) -> ExitCode {
     if args.len() < 2 {
         eprintln!("usage: qualityledger check <data> <config.json> [--out dir] [--history file]");
@@ -158,6 +260,11 @@ fn check(args: &[String]) -> ExitCode {
         }
     }
 
+    if let Err(e) = check_paths(data_path, config_path, history_path.as_deref(), out_dir.as_deref()) {
+        eprintln!("cannot use output paths: {}", e);
+        return ExitCode::from(2);
+    }
+
     let config = match load_config(config_path) {
         Ok(config) => config,
         Err(code) => return code,
@@ -183,19 +290,12 @@ fn check(args: &[String]) -> ExitCode {
     // History: read prior entries, append this run, trend over all.
     let mut trend_value = None;
     if let Some(path) = &history_path {
-        let prior = std::fs::read_to_string(path).unwrap_or_default();
-        let mut entries = parse_history(&prior);
-        entries.push(outcome.history_entry.clone());
-        trend_value = trend_for(&entries, &config);
-        let mut body = prior;
-        if !body.is_empty() && !body.ends_with('\n') {
-            body.push('\n');
-        }
-        body.push_str(&outcome.history_entry.to_json_line());
-        body.push('\n');
-        if let Err(e) = std::fs::write(path, body) {
-            eprintln!("cannot write history {}: {}", path, e);
-            return ExitCode::from(2);
+        match append_history(path, &outcome.history_entry) {
+            Ok(entries) => trend_value = trend_for(&entries, &config),
+            Err(e) => {
+                eprintln!("cannot append history {}: {}", path, e);
+                return ExitCode::from(2);
+            }
         }
     }
 
@@ -241,22 +341,19 @@ fn check(args: &[String]) -> ExitCode {
             eprintln!("cannot create {}: {}", dir, e);
             return ExitCode::from(2);
         }
-        let files = [
-            ("report.md", to_markdown(&report)),
-            ("report.html", to_html(&report)),
-            ("report.json", to_json(&report).to_pretty()),
-            (
-                "quarantine.json",
-                qualityledger::quarantine::quarantine_json(&outcome.quarantine).to_pretty(),
-            ),
+        let bodies = [
+            to_markdown(&report),
+            to_html(&report),
+            to_json(&report).to_pretty(),
+            qualityledger::quarantine::quarantine_json(&outcome.quarantine).to_pretty(),
         ];
-        for (name, body) in files {
-            let path = format!("{}/{}", dir.trim_end_matches('/'), name);
+        for (name, body) in REPORT_NAMES.into_iter().zip(bodies) {
+            let path = Path::new(dir).join(name);
             if let Err(e) = std::fs::write(&path, body) {
-                eprintln!("cannot write {}: {}", path, e);
+                eprintln!("cannot write {}: {}", path.display(), e);
                 return ExitCode::from(2);
             }
-            println!("wrote {}", path);
+            println!("wrote {}", path.display());
         }
     }
 
@@ -275,7 +372,13 @@ fn history_command(args: &[String]) -> ExitCode {
         Ok(text) => text,
         Err(code) => return code,
     };
-    let entries = parse_history(&text);
+    let entries = match history_entries(&text) {
+        Ok(entries) => entries,
+        Err(e) => {
+            eprintln!("cannot read history {}: {}", args[0], e);
+            return ExitCode::from(2);
+        }
+    };
     match trend(&entries, &args[1]) {
         Some(trend) => {
             println!(

@@ -45,10 +45,10 @@ failed, so they deduct at full weight.
 let a dataset with a broken primary key pass on the strength of many
 minor checks. The verdict checks critical failures first.
 
-**Quarantine never carries raw values.** Fingerprint plus masked
-preview is enough to locate rows in the source system and safe to
-share outside it. The hash is SHA-256 implemented in tree and verified
-against published test vectors.
+**Quarantine masks cell values.** The source team can use row numbers
+and SHA-256 fingerprint prefixes to locate affected records. Previews
+hide the first character when it would reveal the entire value.
+Fingerprints remain linkable, so restrict access to the reports.
 
 **Drift reports both statistics.** Population stability index reacts
 to share movement across baseline deciles; Kolmogorov Smirnov reacts

@@ -85,11 +85,12 @@ pub fn fingerprint(value: &str) -> String {
     sha256_hex(value.as_bytes())[..16].to_string()
 }
 
-/// Masked preview: first character, length, nothing else.
+/// A one-character value must never be its own preview.
 pub fn mask(value: &str) -> String {
     let len = value.chars().count();
     match value.chars().next() {
         None => "(empty)".to_string(),
+        Some(_) if len == 1 => "***(1)".to_string(),
         Some(first) => format!("{}***({})", first, len),
     }
 }
@@ -113,6 +114,8 @@ mod tests {
     #[test]
     fn mask_hides_value() {
         assert_eq!(mask("secret@example.com"), "s***(18)");
+        assert_eq!(mask("M"), "***(1)");
+        assert_eq!(mask("0"), mask("1"));
         assert_eq!(mask(""), "(empty)");
     }
 }

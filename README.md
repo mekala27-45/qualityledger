@@ -12,10 +12,9 @@ Live demo: https://mekala27-45.github.io/qualityledger/
 Pipelines usually fail quietly: a column disappears, a status value
 changes spelling, amounts drift after an upstream release, timestamps
 go stale over a weekend. By the time a dashboard looks wrong, the bad
-rows are already in every downstream table. qualityledger is the gate
-in front of that: one contract file, one command, a score with an
-audit trail, and the exact rows to fix, redacted so the report can go
-straight into a ticket.
+rows are already in every downstream table. Run qualityledger before
+loading the batch to see which checks failed, how each one changed
+the score and which rows need attention.
 
 ## Checks
 
@@ -59,9 +58,10 @@ hand from the rule table.
 
 Rows that fail row level rules are quarantined with their data row
 number, the rule identifiers that caught them, and for every cell a
-SHA-256 fingerprint prefix plus a masked preview. Raw values never
-appear in any report format. The team that owns the source can join
-fingerprints back to rows inside their own systems.
+SHA-256 fingerprint prefix plus a masked preview. Single-character
+values show only their length. Longer values show the first character
+and length. Treat reports as sensitive because fingerprints link
+repeated values across runs.
 
 ## History
 
@@ -69,7 +69,9 @@ With `--history`, each run appends one JSON line: run identifier,
 dataset, reference time, rows, score, verdict, failed rules, and
 quarantined row count. The trend view reports run count, mean, range,
 change from the previous run, and flags a regression when the score
-drops by 5 points or more.
+drops by 5 points or more. The CLI checks existing entries before
+appending. If a read or parse fails, it exits with code 2 and leaves
+the previous bytes intact.
 
 ## Usage
 
@@ -100,7 +102,8 @@ separate quarantine JSON file.
     {"name": "order_id", "type": "string", "unique": true,
      "pattern": "ORD-\\d+", "severity": "critical"},
     {"name": "amount", "type": "number", "min": 0, "severity": "critical",
-     "drift": {"baseline": [42.0, 55.5], "psi_fail": 0.25, "ks_fail": 0.2}},
+     "drift": {"baseline": [12, 17, 20, 25, 29, 31, 37, 42, 48, 55.5],
+               "psi_fail": 0.25, "ks_fail": 0.2}},
     {"name": "ordered_at", "type": "timestamp", "max_age_hours": 48}
   ]
 }
@@ -145,6 +148,9 @@ continuous integration next to the test suite.
 
 - Tables load fully into memory. This is a batch gate for files and
   extracts, not a streaming monitor.
+- JSON numbers use 64-bit floating point. Store identifiers as strings
+  when their exact digits matter. A quoted empty field in CSV or TSV
+  counts as a cell even when the file has only one column.
 - Referential checks take an inline key set in the contract. Very
   large reference tables belong in a join upstream.
 - Drift baselines are numeric samples in the contract, at least 10

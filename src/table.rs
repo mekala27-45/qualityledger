@@ -98,7 +98,7 @@ fn load_delimited(
     check_header(&columns)?;
     let mut rows = Vec::new();
     for (offset, record) in iter.enumerate() {
-        if record.len() == 1 && record[0].is_empty() {
+        if record.is_empty() {
             continue; // tolerate blank lines between records
         }
         if record.len() != columns.len() {
@@ -156,7 +156,11 @@ pub fn parse_delimited(text: &str, delimiter: char) -> Result<Vec<Vec<String>>, 
                 i += 1;
             }
             '\n' => {
-                record.push(std::mem::take(&mut field));
+                // A blank line has no fields. A quoted empty cell is still a value
+                // and must reach the null check, even in a single-column file.
+                if quoted_field || !field.is_empty() || !record.is_empty() {
+                    record.push(std::mem::take(&mut field));
+                }
                 quoted_field = false;
                 records.push(std::mem::take(&mut record));
                 i += 1;
