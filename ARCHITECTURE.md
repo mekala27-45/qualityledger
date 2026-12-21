@@ -63,6 +63,11 @@ score and failed rules. Two different batches can share those facts.
 Rule timelines preserve every line in append order, even when the
 identifiers match. The CLI validates all detail records before an append.
 Older summaries remain readable without inferring passes for missing checks.
+The HTML view renders the same validated timeline as the JSON command.
+It uses the recorded metrics directly because a passing null check can
+have a positive null rate and zero failures. The integration test
+replays seven synthetic batches and compares the ledger and HTML
+output with the examples served from this repository.
 
 **Zero external crates.** The JSON parser, delimited reader, pattern
 engine, statistics, civil date conversion, and SHA-256 are small,

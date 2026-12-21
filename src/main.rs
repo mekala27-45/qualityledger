@@ -6,10 +6,12 @@
 //!   validate <config.json>            check a contract on its own
 //!   check <data> <config.json> [--out dir] [--history file]
 //!   history <file> <dataset>          score trend from a history file
-//!   history <file> <dataset> --rule <id> [--json]
+//!   history <file> <dataset> --rule <id> [--json|--html]
 //!
 //! Exit codes: 0 pass or warn verdict, 1 fail verdict or failed gate,
 //! 2 usage error, unreadable input, or refused config.
+
+mod timeline_html;
 
 use qualityledger::config::parse_config;
 use qualityledger::eval;
@@ -35,7 +37,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("usage: qualityledger <demo|eval|validate|check|history>");
             eprintln!("  check <data.csv|data.tsv|data.jsonl> <config.json> [--out dir] [--history file]");
-            eprintln!("  history <file> <dataset> [--rule <id> [--json]]");
+            eprintln!("  history <file> <dataset> [--rule <id> [--json|--html]]");
             ExitCode::from(2)
         }
     }
@@ -378,10 +380,12 @@ fn check(args: &[String]) -> ExitCode {
 fn history_command(args: &[String]) -> ExitCode {
     let rule = match args {
         [_, _] => None,
-        [_, _, flag, id] if flag == "--rule" => Some((id, false)),
-        [_, _, flag, id, output] if flag == "--rule" && output == "--json" => Some((id, true)),
+        [_, _, flag, id] if flag == "--rule" => Some((id, "text")),
+        [_, _, flag, id, output] if flag == "--rule" && matches!(output.as_str(), "--json" | "--html") => {
+            Some((id, output.as_str()))
+        }
         _ => {
-            eprintln!("usage: qualityledger history <file> <dataset> [--rule <id> [--json]]");
+            eprintln!("usage: qualityledger history <file> <dataset> [--rule <id> [--json|--html]]");
             return ExitCode::from(2);
         }
     };
@@ -389,7 +393,7 @@ fn history_command(args: &[String]) -> ExitCode {
         Ok(text) => text,
         Err(code) => return code,
     };
-    if let Some((id, json)) = rule {
+    if let Some((id, output)) = rule {
         let report = match rule_history::timeline(&text, &args[1], id) {
             Ok(report) => report,
             Err(e) => {
@@ -397,7 +401,9 @@ fn history_command(args: &[String]) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        if json {
+        if output == "--html" {
+            print!("{}", timeline_html::render(&report));
+        } else if output == "--json" {
             print!("{}", report.to_pretty());
         } else {
             println!("{id} (ledger order)");

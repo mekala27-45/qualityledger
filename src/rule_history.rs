@@ -127,6 +127,8 @@ pub fn timeline(text: &str, dataset: &str, rule: &str) -> Result<Value, String> 
         let mut fields = vec![
             ("run_id".into(), Value::Text(entry.run_id)),
             ("reference_time".into(), Value::Text(entry.reference_time)),
+            ("score".into(), Value::Number(entry.score)),
+            ("verdict".into(), Value::Text(entry.verdict)),
         ];
         if let Some(Value::Object(detail)) = results.and_then(|r| r.get(rule)) {
             seen = true;

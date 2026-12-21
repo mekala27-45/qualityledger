@@ -97,3 +97,58 @@ fn malformed_rule_detail_refuses_read_and_append_without_rewriting() {
     f.run(CHECK, 2);
     assert_eq!(f.history(), prior);
 }
+
+#[test]
+fn sample_ledger_and_published_report_match_the_cli() {
+    let dir = Fixture::new("sample");
+    // Use the original summary writer for the batch before rule tracking.
+    let prior = qualityledger::history::HistoryEntry::new(
+        "orders", "2026-12-01T12:00:00Z", 100, 100.0, "pass", vec![], 0,
+    );
+    dir.write("runs.jsonl", &prior.to_json_line());
+
+    // Batch five lacks the required column.
+    for (index, nulls) in [3, 9, 25, 0, 16, 0].into_iter().enumerate() {
+        let batch = index + 2;
+        let contract = format!(
+            r#"{{"dataset":"orders","reference_time":"2026-12-{:02}T12:00:00Z",
+            "columns":[{{"name":"amount","type":"number","required":true,
+            "max_null_rate":0.12,"warn_null_rate":0.04,"severity":"major"}}]}}"#,
+            batch
+        );
+        let header = if batch == 5 { "other" } else { "amount" };
+        let csv = format!("{}\n{}{}", header, "\"\"\n".repeat(nulls), "42\n".repeat(100 - nulls));
+        dir.write("batch.csv", &csv);
+        dir.write("rules.json", &contract);
+        dir.run(CHECK, if batch == 5 { 1 } else { 0 });
+    }
+
+    let generated = dir.history();
+    let sample = include_str!("../examples/rule-history.jsonl");
+    assert_eq!(generated.lines().count(), 7);
+    assert_eq!(sample.lines().count(), 7);
+    for (actual, expected) in generated.lines().zip(sample.lines()) {
+        assert_eq!(actual, expected);
+    }
+    let html = dir.run(&[
+        "history", "runs.jsonl", "orders", "--rule", "orders.amount.not_null", "--html"
+    ], 0);
+    assert_eq!(html, include_str!("../docs/rule-history.html").replace("\r\n", "\n"));
+}
+
+#[test]
+fn offline_report_escapes_labels_and_retains_legacy_failures() {
+    let f = Fixture::new("escape");
+    let dataset = "orders & <table>";
+    let id = "orders & <table>.amount.type";
+    let row = qualityledger::history::HistoryEntry::new(
+        dataset, "<script>alert(1)</script>", 1, 75.0, "fail", vec![id.into()], 1,
+    );
+    f.write("runs.jsonl", &row.to_json_line());
+    let page = f.run(&["history", "runs.jsonl", dataset, "--rule", id, "--html"], 0);
+    assert!(page.contains("orders &amp; &lt;table&gt;.amount.type"));
+    assert!(page.contains("&lt;script&gt;") && !page.contains("<script"));
+    assert!(page.contains("Fail · counts unavailable"));
+    assert!(!page.contains("0 checked") && !page.contains("NaN"));
+    f.run(&["history", "runs.jsonl", dataset, "--rule", id, "--json", "--html"], 2);
+}

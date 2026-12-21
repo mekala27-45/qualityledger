@@ -99,12 +99,29 @@ failure measures the shortfall. A drift check can warn with zero failures
 when fewer than ten numeric observations are available.
 
 The JSON view returns `dataset`, `rule` and a `runs` array. Each run includes
-its ID, reference time, status, counts and metrics. Older entries still
+its ID, reference time, dataset score and verdict, rule status, counts
+and metrics. Older entries still
 show a failure if they list the rule in `failed_rules`. Otherwise they
 show `unrecorded`. A newer entry that skipped a check shows
 `not_evaluated`. Unavailable counts are JSON null. A rule with no recorded
 observations exits with code 2. Compare thresholds separately if the
 contract changed between runs.
+
+### Inspect a rule offline
+
+[Open the sample report](https://mekala27-45.github.io/qualityledger/rule-history.html)
+or generate it locally. The HTML needs no scripts or network access.
+
+```sh
+cargo run -- history examples/rule-history.jsonl orders --rule orders.amount.not_null --html > rule.html
+```
+
+These seven synthetic batches include an older summary, a warning,
+two failed null checks, a missing column and a recovery. In batch four,
+25 of 100 orders lack an amount even though the dataset scores 91.90.
+In batch five the column itself is missing, so the null check never
+runs. The report leaves that measurement blank. An older summary can
+still prove a failure even when it lacks the counts.
 
 ## Usage
 
@@ -161,6 +178,7 @@ are implemented in tree so builds are reproducible offline.
 - `src/quarantine.rs` redacted failing rows
 - `src/history.rs` append only score ledger and trend
 - `src/rule_history.rs` aggregate measurements and rule timelines
+- `src/timeline_html.rs` standalone report for a single rule across runs
 - `src/report.rs` Markdown, HTML, and JSON export
 - `src/eval.rs` planted defect evaluation with exact expectations
 - `src/pattern.rs`, `src/json.rs`, `src/datetime.rs`, `src/hash.rs`
