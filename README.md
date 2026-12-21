@@ -38,9 +38,12 @@ Each column in the contract can declare any combination of:
   statistic against a baseline sample, with warn and fail lines.
 
 Table level checks cover minimum row count. Input formats are CSV,
-TSV, and JSON lines. Ragged rows and duplicate headers refuse the load
-with the line number, because checks on a shifted table would produce
-confident nonsense.
+TSV, and JSON lines. CSV and TSV accept LF, CRLF and CR record endings.
+Inside a quoted field, line endings are preserved and two double quotes
+represent one literal quote. A quote must open at the start of a field.
+Only a separator, a record ending or the end of input may follow its
+closing quote. Malformed quoting, ragged rows and duplicate headers stop
+the check with a physical line number before any history or report is written.
 
 ## Score and verdict
 
