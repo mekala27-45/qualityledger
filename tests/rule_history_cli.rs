@@ -134,6 +134,36 @@ fn sample_ledger_and_published_report_match_the_cli() {
         "history", "runs.jsonl", "orders", "--rule", "orders.amount.not_null", "--html"
     ], 0);
     assert_eq!(html, include_str!("../docs/rule-history.html").replace("\r\n", "\n"));
+    let text = dir.run(&["history", "runs.jsonl", "orders", "--rule", "orders.amount.not_null"], 0);
+    for view in [&html, &text] {
+        assert!(view.contains("100 checked · within limit"));
+        assert!(view.contains("100 checked · 9 missing"));
+        assert!(view.contains("100 checked · 25 missing"));
+        assert!(!view.contains("9 failed"));
+    }
+    let warning = parse(sample.lines().nth(2).unwrap()).unwrap();
+    let rule = warning.get("rule_results").unwrap().get("orders.amount.not_null").unwrap();
+    assert_eq!(rule.get("status").unwrap().as_str(), Some("warn"));
+    assert_eq!(rule.get("failed").unwrap().as_f64(), Some(9.0));
+}
+
+#[test]
+fn shortfalls_and_small_drift_samples_are_not_row_failures() {
+    let f = Fixture::new("counts");
+    f.write("rules.json", r#"{
+        "dataset":"orders","min_rows":10,
+        "columns":[{"name":"amount","type":"number","drift":{"baseline":[1,2,3,4,5,6,7,8,9,10]}}]
+    }"#);
+    f.write("batch.csv", "amount\n42\n");
+    f.run(CHECK, 1);
+    for (id, expected) in [
+        ("orders.row_count", "1 present · short by 9"),
+        ("orders.amount.drift", "1 checked · too few to compare"),
+    ] {
+        let args = ["history", "runs.jsonl", "orders", "--rule", id, "--html"];
+        assert!(f.run(&args[..5], 0).contains(expected));
+        assert!(f.run(&args, 0).contains(expected));
+    }
 }
 
 #[test]

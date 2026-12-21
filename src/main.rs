@@ -16,6 +16,7 @@ mod timeline_html;
 use qualityledger::config::parse_config;
 use qualityledger::eval;
 use qualityledger::history::{trend, HistoryEntry};
+use qualityledger::json::Value;
 use qualityledger::report::{to_html, to_json, to_markdown, Report};
 use qualityledger::rule_history;
 use qualityledger::rules::RuleResult;
@@ -377,6 +378,26 @@ fn check(args: &[String]) -> ExitCode {
     }
 }
 
+// The engine uses "failed" for several different quantities. In particular,
+// null warnings count observed nulls, but a passing rule clears the count.
+// Never reconstruct an exact count from a rounded metric.
+fn rule_counts(id: &str, run: &Value) -> String {
+    let number = |key| run.get(key).and_then(Value::as_f64);
+    let (Some(checked), Some(failed)) = (number("checked"), number("failed")) else {
+        return "counts unavailable".into();
+    };
+    match id.rsplit('.').next() {
+        Some("not_null") if checked == 0.0 => "0 checked".into(),
+        Some("not_null") if failed == 0.0 => format!("{checked} checked · within limit"),
+        Some("not_null") => format!("{checked} checked · {failed} missing"),
+        Some("row_count") if failed > 0.0 => format!("{checked} present · short by {failed}"),
+        Some("row_count") => format!("{checked} present · minimum met"),
+        Some("drift") if checked < 10.0 => format!("{checked} checked · too few to compare"),
+        Some("drift") => format!("{checked} numeric values compared"),
+        _ => format!("{checked} checked · {failed} failed"),
+    }
+}
+
 fn history_command(args: &[String]) -> ExitCode {
     let rule = match args {
         [_, _] => None,
@@ -409,10 +430,7 @@ fn history_command(args: &[String]) -> ExitCode {
             println!("{id} (ledger order)");
             for run in report.get("runs").unwrap().as_array().unwrap() {
                 let field = |key| run.get(key).unwrap().cell_text();
-                let counts = match run.get("checked").unwrap().as_f64() {
-                    Some(n) => format!("checked {n}, failed {}", field("failed")),
-                    None => "counts unavailable".to_string(),
-                };
+                let counts = rule_counts(id, run);
                 println!(
                     "{} {} {:14} {} {}",
                     field("run_id"), field("reference_time"), field("status"), counts, field("metrics")

@@ -123,6 +123,12 @@ In batch five the column itself is missing, so the null check never
 runs. The report leaves that measurement blank. An older summary can
 still prove a failure even when it lacks the counts.
 
+The sample warns above 4% missing and fails above 12%. Batch three
+has 9 missing amounts in 100 rows, so the rule warns. The engine keeps
+that count in the JSON `failed` field for scoring. Use the rule status
+to distinguish a warning from a failure. A passing batch can still
+have a positive null rate and a zero `failed` count.
+
 ## Usage
 
 ```bash
