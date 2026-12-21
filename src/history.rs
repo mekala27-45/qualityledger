@@ -74,20 +74,39 @@ impl HistoryEntry {
 
     pub fn from_json_line(line: &str) -> Option<HistoryEntry> {
         let value = json::parse(line).ok()?;
+        let count = |key: &str| {
+            let n = value.get(key)?.as_f64()?;
+            // Casting a float directly would truncate fractions and saturate on overflow.
+            if n < 0.0 || n.fract() != 0.0 || n >= usize::MAX as f64 + 1.0 {
+                return None;
+            }
+            Some(n as usize)
+        };
+        let rows = count("rows")?;
+        let quarantined_rows = count("quarantined_rows")?;
+        let score = value.get("score")?.as_f64()?;
+        let verdict = value.get("verdict")?.as_str()?;
+        if quarantined_rows > rows
+            || !(0.0..=100.0).contains(&score)
+            || !matches!(verdict, "pass" | "warn" | "fail")
+        {
+            return None;
+        }
+        let failed_rules = value
+            .get("failed_rules")?
+            .as_array()?
+            .iter()
+            .map(|v| v.as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
         Some(HistoryEntry {
             run_id: value.get("run_id")?.as_str()?.to_string(),
             dataset: value.get("dataset")?.as_str()?.to_string(),
             reference_time: value.get("reference_time")?.as_str()?.to_string(),
-            rows: value.get("rows")?.as_f64()? as usize,
-            score: value.get("score")?.as_f64()?,
-            verdict: value.get("verdict")?.as_str()?.to_string(),
-            failed_rules: value
-                .get("failed_rules")?
-                .as_array()?
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect(),
-            quarantined_rows: value.get("quarantined_rows")?.as_f64()? as usize,
+            rows,
+            score,
+            verdict: verdict.to_string(),
+            failed_rules,
+            quarantined_rows,
         })
     }
 }
@@ -164,5 +183,32 @@ mod tests {
     fn run_id_is_deterministic() {
         assert_eq!(entry(90.0).run_id, entry(90.0).run_id);
         assert_ne!(entry(90.0).run_id, entry(91.0).run_id);
+    }
+
+    #[test]
+    fn history_rejects_invalid_counts_scores_verdicts_and_rule_lists() {
+        let valid = entry(98.0).to_json_line();
+        for (from, to) in [
+            (r#""rows":100"#, r#""rows":-1"#),
+            (r#""rows":100"#, r#""rows":0.5"#),
+            (r#""rows":100"#, r#""rows":1e40"#),
+            (r#""quarantined_rows":0"#, r#""quarantined_rows":-1"#),
+            (r#""quarantined_rows":0"#, r#""quarantined_rows":1.5"#),
+            (r#""quarantined_rows":0"#, r#""quarantined_rows":101"#),
+            (r#""score":98"#, r#""score":100.01"#),
+            (r#""score":98"#, r#""score":-0.01"#),
+            (r#""pass""#, r#""unknown""#),
+            ("[]", r#"["a", 42]"#),
+            ("[]", r#"["  "]"#),
+            ("[]", "null"),
+        ] {
+            let bad = valid.replace(from, to);
+            assert_ne!(bad, valid);
+            assert!(HistoryEntry::from_json_line(&bad).is_none(), "{bad}");
+        }
+        for (score, verdict) in [(0.0, "fail"), (85.0, "warn"), (100.0, "pass")] {
+            let line = HistoryEntry::new("t", "", 0, score, verdict, vec![], 0).to_json_line();
+            assert!(HistoryEntry::from_json_line(&line).is_some());
+        }
     }
 }

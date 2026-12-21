@@ -179,11 +179,14 @@ pub fn parse_config(text: &str) -> Result<Config, Vec<String>> {
         }
     }
 
-    let dataset = value
-        .get("dataset")
-        .and_then(|v| v.as_str())
-        .unwrap_or("dataset")
-        .to_string();
+    let dataset = match value.get("dataset") {
+        None => "dataset".to_string(),
+        Some(Value::Text(name)) if !name.trim().is_empty() => name.clone(),
+        Some(_) => {
+            problems.push("dataset must be a non-empty string".to_string());
+            String::new()
+        }
+    };
 
     let (reference_time, reference_time_text) = match value.get("reference_time") {
         None => (None, None),
@@ -231,7 +234,11 @@ pub fn parse_config(text: &str) -> Result<Config, Vec<String>> {
             if items.is_empty() {
                 problems.push("columns must be a non empty array".to_string());
             }
-            for item in items {
+            for (index, item) in items.iter().enumerate() {
+                if item.as_object().is_none() {
+                    problems.push(format!("columns[{}] must be an object", index));
+                    continue;
+                }
                 match parse_column(item, &mut problems) {
                     Some(spec) => {
                         if columns.iter().any(|c: &ColumnSpec| c.name == spec.name) {
@@ -413,6 +420,13 @@ fn parse_column(item: &Value, problems: &mut Vec<String>) -> Option<ColumnSpec> 
     let references = match item.get("references") {
         None => None,
         Some(v) => {
+            if let Some(fields) = v.as_object() {
+                for (key, _) in fields {
+                    if key != "values" {
+                        problems.push(format!("column {} unknown references key {}", label, key));
+                    }
+                }
+            }
             let values = v
                 .get("values")
                 .and_then(string_list)
@@ -471,6 +485,18 @@ fn parse_column(item: &Value, problems: &mut Vec<String>) -> Option<ColumnSpec> 
 }
 
 fn parse_drift(value: &Value, label: &str, problems: &mut Vec<String>) -> Option<DriftSpec> {
+    let Some(fields) = value.as_object() else {
+        problems.push(format!("column {} drift must be an object", label));
+        return None;
+    };
+    for (key, _) in fields {
+        if !matches!(
+            key.as_str(),
+            "baseline" | "psi_warn" | "psi_fail" | "ks_warn" | "ks_fail" | "severity"
+        ) {
+            problems.push(format!("column {} unknown drift key {}", label, key));
+        }
+    }
     let baseline: Option<Vec<f64>> = value
         .get("baseline")
         .and_then(|v| v.as_array())
@@ -482,11 +508,16 @@ fn parse_drift(value: &Value, label: &str, problems: &mut Vec<String>) -> Option
                 "column {} drift baseline needs at least 10 numbers",
                 label
             ));
-            return None;
+            Vec::new()
         }
     };
-    let threshold = |key: &str, default: f64| {
-        value.get(key).and_then(|v| v.as_f64()).unwrap_or(default)
+    let mut threshold = |key: &str, default: f64| match value.get(key) {
+        None => default,
+        Some(Value::Number(n)) => *n,
+        Some(_) => {
+            problems.push(format!("column {} drift {} must be a number", label, key));
+            default
+        }
     };
     let psi_warn = threshold("psi_warn", 0.1);
     let psi_fail = threshold("psi_fail", 0.25);

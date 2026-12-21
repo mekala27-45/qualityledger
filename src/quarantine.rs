@@ -4,8 +4,7 @@
 //! Each entry keeps the data row number, the rule identifiers that
 //! caught it, and for every cell a short hash fingerprint plus a masked
 //! preview. The owning team can join fingerprints back to source rows
-//! inside their own systems, while the report itself stays safe to
-//! paste into a ticket.
+//! inside their own systems. Treat the report as sensitive.
 
 use crate::hash::{fingerprint, mask};
 use crate::json::Value;
