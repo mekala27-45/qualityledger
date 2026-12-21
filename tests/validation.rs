@@ -35,6 +35,31 @@ fn invalid_drift_fields_are_reported_together() {
 }
 
 #[test]
+fn an_offset_after_fractional_seconds_cannot_make_a_stale_batch_look_fresh() {
+    let contract = r#"{
+        "reference_time":"2026-01-02T12:00:00.000Z",
+        "columns":[{"name":"seen_at","type":"timestamp","max_age_hours":24}]
+    }"#;
+    let config = parse_config(contract).unwrap();
+    let table = load(
+        "t",
+        Format::Csv,
+        "seen_at\n2026-01-01T11:00:00.125Z\n2026-01-01T13:00:00.500+05:30\n",
+    )
+    .unwrap();
+    let outcome = run_check(&table, &config);
+    let freshness = outcome.results.iter().find(|r| r.kind == "freshness").unwrap();
+    assert_eq!(freshness.status, qualityledger::rules::Status::Fail);
+    assert!(freshness.metrics.contains(&("newest_age_hours".to_string(), 25.0)));
+    assert_eq!(outcome.quarantine.len(), 1);
+    assert_eq!(outcome.quarantine[0].row, 2);
+    assert_eq!(outcome.quarantine[0].rules, ["dataset.seen_at.type"]);
+
+    let bad_reference = contract.replace(".000Z", ".000-04:00");
+    assert!(parse_config(&bad_reference).is_err());
+}
+
+#[test]
 fn blank_lines_are_distinct_from_quoted_nulls() {
     let config = parse_config(r#"{"columns":[{"name":"id","severity":"critical"}]}"#).unwrap();
     for format in [Format::Csv, Format::Tsv] {
