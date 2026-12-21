@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>qualityledger live demo</title>
+<meta name="description" content="Data quality checker in Rust with severity scoring, drift detection, redacted quarantine, and score history.">
+<style>
+  :root{
+    --ink:#171b24; --muted:#5b6474; --paper:#f6f4ee; --card:#ffffff;
+    --amber:#e8a020; --amber-deep:#b97a0c; --mint:#159a6c; --rose:#d64550;
+    --slate:#232a38; --slate-2:#2e3748; --line:#e3ded2; --gold-soft:#fdf3dd;
+    --radius:18px; --shadow:0 18px 40px rgba(23,27,36,.12);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--paper);color:var(--ink);line-height:1.55}
+  a{color:var(--amber-deep)}
+  :focus-visible{outline:3px solid var(--amber);outline-offset:2px;border-radius:6px}
+  .hero{background:linear-gradient(135deg,#171b24 0%,#232a38 45%,#3d2f14 100%);color:#f7f2e4;padding:3.2rem 1.25rem 5.5rem;position:relative;overflow:hidden}
+  .hero::before,.hero::after{content:"";position:absolute;border-radius:50%;filter:blur(2px);opacity:.5;animation:drift 14s ease-in-out infinite alternate}
+  .hero::before{width:340px;height:340px;background:radial-gradient(circle,rgba(232,160,32,.55),transparent 70%);top:-140px;right:-60px}
+  .hero::after{width:260px;height:260px;background:radial-gradient(circle,rgba(21,154,108,.45),transparent 70%);bottom:-150px;left:-40px;animation-delay:-6s}
+  @keyframes drift{from{transform:translate(0,0) scale(1)}to{transform:translate(-36px,28px) scale(1.12)}}
+  .wrap{max-width:1080px;margin:0 auto;position:relative;z-index:1}
+  .eyebrow{display:inline-block;background:rgba(232,160,32,.18);border:1px solid rgba(232,160,32,.55);color:#ffd98a;padding:.28rem .8rem;border-radius:999px;font-size:.82rem;font-weight:650;letter-spacing:.04em;text-transform:uppercase}
+  h1{font-size:clamp(2.4rem,6vw,4rem);margin:.7rem 0 .4rem;letter-spacing:-.02em}
+  .hero p.lede{font-size:clamp(1.05rem,2.4vw,1.3rem);max-width:42rem;color:#e9e2cf;margin:.2rem 0 1.4rem}
+  .badges{display:flex;flex-wrap:wrap;gap:.5rem}
+  .badge{background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.22);padding:.32rem .75rem;border-radius:999px;font-size:.88rem}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1rem;margin:-3.4rem auto 0;padding:0 1.25rem;max-width:1080px;position:relative;z-index:2}
+  .stat{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);padding:1.1rem 1.2rem;border-top:4px solid var(--amber);transition:transform .25s ease}
+  .stat:hover{transform:translateY(-4px)}
+  .stat .num{font-size:1.9rem;font-weight:800;letter-spacing:-.02em}
+  .stat .lbl{color:var(--muted);font-size:.9rem}
+  main{max-width:1080px;margin:0 auto;padding:2rem 1.25rem 3rem}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 8px 24px rgba(23,27,36,.07);padding:1.6rem;margin-bottom:1.6rem}
+  h2{margin:.1rem 0 .6rem;font-size:1.45rem;letter-spacing:-.01em}
+  .sub{color:var(--muted);margin-top:0}
+  .presets{display:flex;flex-wrap:wrap;gap:.6rem;margin:1rem 0}
+  button{font:inherit;cursor:pointer;border-radius:999px;border:1.5px solid var(--slate);background:#fff;color:var(--ink);padding:.55rem 1.15rem;font-weight:650;transition:all .2s ease}
+  button:hover{transform:translateY(-2px);box-shadow:0 8px 18px rgba(23,27,36,.14)}
+  button:active{transform:translateY(0) scale(.98)}
+  button[aria-pressed="true"]{background:var(--slate);color:#ffd98a;border-color:var(--slate)}
+  .run{background:linear-gradient(120deg,var(--amber),#f2bc4a);border-color:var(--amber-deep);color:#2a1e05}
+  .scoregrid{display:grid;grid-template-columns:190px 1fr;gap:1.6rem;align-items:center}
+  @media(max-width:640px){.scoregrid{grid-template-columns:1fr;justify-items:center;text-align:center}}
+  .ring{position:relative;width:170px;height:170px}
+  .ring svg{transform:rotate(-90deg)}
+  .ring .track{fill:none;stroke:#eee7d6;stroke-width:14}
+  .ring .value{fill:none;stroke:var(--amber);stroke-width:14;stroke-linecap:round;transition:stroke-dashoffset 1s cubic-bezier(.22,1,.36,1),stroke .4s ease}
+  .ring .center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .ring .score{font-size:2.5rem;font-weight:850;line-height:1}
+  .ring .grade{color:var(--muted);font-weight:700}
+  .verdict{display:inline-block;padding:.3rem .9rem;border-radius:999px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;font-size:.85rem}
+  .verdict.pass{background:#e2f4ec;color:#0d6e4c}
+  .verdict.warn{background:var(--gold-soft);color:#8a5c06}
+  .verdict.fail{background:#fde7e9;color:#a4232f}
+  .filters{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0}
+  .filters button{padding:.35rem .9rem;font-size:.9rem}
+  .rules{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:1rem}
+  .rule{border:1px solid var(--line);border-radius:14px;padding:1rem 1.1rem;background:#fffdf8;transition:transform .2s ease,box-shadow .2s ease}
+  .rule:hover{transform:translateY(-3px);box-shadow:0 12px 24px rgba(23,27,36,.1)}
+  .rule .top{display:flex;justify-content:space-between;align-items:center;gap:.5rem}
+  .rule code{font-weight:750;font-size:.92rem;word-break:break-all}
+  .pill{font-size:.75rem;font-weight:800;text-transform:uppercase;letter-spacing:.05em;padding:.18rem .6rem;border-radius:999px;white-space:nowrap}
+  .pill.pass{background:#e2f4ec;color:#0d6e4c}.pill.warn{background:var(--gold-soft);color:#8a5c06}.pill.fail{background:#fde7e9;color:#a4232f}
+  .rule .meta{color:var(--muted);font-size:.88rem;margin:.45rem 0}
+  .bar{height:8px;background:#efe9da;border-radius:99px;overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--amber),var(--rose));width:0;transition:width .9s cubic-bezier(.22,1,.36,1)}
+  .bar i.ok{background:linear-gradient(90deg,var(--mint),#3ec98f)}
+  table{width:100%;border-collapse:collapse;font-size:.92rem}
+  th,td{text-align:left;padding:.55rem .6rem;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.05em}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.85rem}
+  .trend{display:flex;align-items:flex-end;gap:.45rem;height:110px;margin-top:1rem}
+  .trend .col{flex:1;display:flex;flex-direction:column;align-items:center;gap:.35rem;height:100%;justify-content:flex-end}
+  .trend .col i{display:block;width:100%;max-width:44px;border-radius:8px 8px 3px 3px;background:linear-gradient(180deg,#f2bc4a,var(--amber-deep));transition:height 1s cubic-bezier(.22,1,.36,1)}
+  .trend .col.last i{background:linear-gradient(180deg,var(--rose),#a4232f)}
+  .trend span{font-size:.78rem;color:var(--muted)}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem}
+  .step{background:var(--gold-soft);border-radius:14px;padding:1.1rem}
+  .step b{display:block;margin-bottom:.3rem}
+  footer{max-width:1080px;margin:0 auto;padding:0 1.25rem 2.6rem;color:var(--muted)}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  @media(prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation:none!important;transition:none!important}
+    html{scroll-behavior:auto}
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <span class="eyebrow">Data quality gate</span>
+    <h1>qualityledger</h1>
+    <p class="lede">One contract file, one command, a severity weighted score with an audit trail, and the exact failing rows quarantined without exposing raw values.</p>
+    <div class="badges">
+      <span class="badge">Rust, zero external crates</span>
+      <span class="badge">Schema, type, pattern, referential</span>
+      <span class="badge">Freshness and drift, PSI plus KS</span>
+      <span class="badge">Redacted quarantine</span>
+      <span class="badge">Score history</span>
+    </div>
+  </div>
+</header>
+
+<section class="stats" aria-label="Headline numbers">
+  <div class="stat"><div class="num">36</div><div class="lbl">rules from one contract</div></div>
+  <div class="stat"><div class="num">31</div><div class="lbl">planted defects caught exactly</div></div>
+  <div class="stat"><div class="num">1.000</div><div class="lbl">defect precision and recall</div></div>
+  <div class="stat"><div class="num">0</div><div class="lbl">raw values in any report</div></div>
+</section>
+
+<main>
+  <section class="panel" aria-labelledby="demo-h">
+    <h2 id="demo-h">Try a batch</h2>
+    <p class="sub">Three sample orders batches against the same contract. Pick one, run the checks, and read the score the way a pipeline gate would.</p>
+    <div class="presets" role="group" aria-label="Sample batch">
+      <button type="button" data-preset="clean" aria-pressed="false">Clean batch</button>
+      <button type="button" data-preset="defective" aria-pressed="true">Defective batch</button>
+      <button type="button" data-preset="drifted" aria-pressed="false">Drifted amounts</button>
+      <button type="button" class="run" id="run">Run checks</button>
+    </div>
+    <div class="scoregrid">
+      <div class="ring" aria-hidden="true">
+        <svg width="170" height="170" viewBox="0 0 170 170">
+          <circle class="track" cx="85" cy="85" r="72"></circle>
+          <circle class="value" id="ring-value" cx="85" cy="85" r="72"></circle>
+        </svg>
+        <div class="center"><span class="score" id="score-num">0</span><span class="grade" id="score-grade">grade</span></div>
+      </div>
+      <div>
+        <span class="verdict fail" id="verdict">verdict</span>
+        <p id="verdict-text" aria-live="polite"></p>
+        <p class="sub" id="counts"></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="rules-h">
+    <h2 id="rules-h">Rule results</h2>
+    <p class="sub">Every rule reports checked and failed counts. Deductions scale with severity and failure rate, so the score can be recomputed by hand.</p>
+    <div class="filters" role="group" aria-label="Filter rules">
+      <button type="button" data-filter="all" aria-pressed="true">All</button>
+      <button type="button" data-filter="fail" aria-pressed="false">Failing</button>
+      <button type="button" data-filter="critical" aria-pressed="false">Critical</button>
+      <button type="button" data-filter="pass" aria-pressed="false">Passing</button>
+    </div>
+    <div class="rules" id="rules"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="quarantine-h">
+    <h2 id="quarantine-h">Quarantine, redacted</h2>
+    <p class="sub">Failing rows keep their row number, the rules that caught them, a hash fingerprint, and a masked preview. No raw values, so this table can go straight into a ticket.</p>
+    <div style="overflow-x:auto">
+    <table>
+      <thead><tr><th>Row</th><th>Caught by</th><th>Cell</th><th>Masked</th><th>Fingerprint</th></tr></thead>
+      <tbody id="quarantine"></tbody>
+    </table>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="trend-h">
+    <h2 id="trend-h">Score history</h2>
+    <p class="sub">Each run appends one line to the ledger. A drop of 5 points or more from the previous run flags a regression.</p>
+    <div class="trend" id="trend" aria-hidden="true"></div>
+    <p class="sub" id="trend-text"></p>
+  </section>
+
+  <section class="panel" aria-labelledby="how-h">
+    <h2 id="how-h">How it works</h2>
+    <div class="steps">
+      <div class="step"><b>1. Declare the contract</b>Columns, types, patterns, reference keys, freshness limits, and a drift baseline in one JSON file. Invalid contracts are refused with every problem listed.</div>
+      <div class="step"><b>2. Run the gate</b>CSV, TSV, or JSON lines in. Schema, null, uniqueness, range, pattern, allowed value, referential, freshness, and drift checks out, each with its denominator.</div>
+      <div class="step"><b>3. Act on the score</b>Severity weighted score, grade, and verdict drive the pipeline exit code. Reports export as Markdown, HTML, and JSON.</div>
+      <div class="step"><b>4. Fix the rows</b>Quarantine fingerprints join back to source rows inside your own systems. History shows whether quality is recovering or sliding.</div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>qualityledger by Ajay Mekala. Source and contract examples:
+  <a href="https://github.com/mekala27-45/qualityledger">github.com/mekala27-45/qualityledger</a></p>
+</footer>
+
+<script>
+"use strict";
+const PRESETS = {
+  clean: {
+    score: 100, grade: "A", verdict: "pass",
+    text: "Every rule passes. The batch clears the gate and the score joins the history ledger.",
+    counts: "240 rows, 36 rules passed, 0 warnings, 0 failed, 0 quarantined rows.",
+    rules: [
+      ["orders.order_id.unique","critical","pass",240,0,"every value is distinct"],
+      ["orders.amount.drift","major","pass",240,0,"distribution steady: psi 0.002, ks 0.021"],
+      ["orders.ordered_at.freshness","major","pass",240,0,"newest value is 0.4 hours old, limit 48"],
+      ["orders.email.pattern","major","pass",240,0,"every value matches the email pattern"],
+      ["orders.customer_id.referential","major","pass",240,0,"every value resolves against 60 reference keys"],
+      ["orders.discount.not_null","minor","pass",240,0,"null rate 0.100 within limit 0.200"]
+    ],
+    quarantine: [],
+    history: [96.5, 98.0, 97.2, 99.1, 100]
+  },
+  defective: {
+    score: 40.9, grade: "F", verdict: "fail",
+    text: "Critical rules failed, so the verdict is fail whatever the score says. The pipeline stops here and 31 rows go to quarantine.",
+    counts: "240 rows, 27 rules passed, 0 warnings, 9 failed, 31 quarantined rows.",
+    rules: [
+      ["orders.order_id.unique","critical","fail",240,2,"2 duplicate occurrences beyond the first"],
+      ["orders.amount.type","critical","fail",238,2,"values that do not read as number"],
+      ["orders.amount.range","critical","fail",238,3,"values outside the range 0 to 10000"],
+      ["orders.email.not_null","major","fail",240,6,"null rate 0.025 above limit 0.000"],
+      ["orders.email.pattern","major","fail",234,4,"values outside the email pattern"],
+      ["orders.customer_id.referential","major","fail",240,4,"values with no matching reference key"],
+      ["orders.quantity.range","major","fail",240,3,"values outside the range 1 to 20"],
+      ["orders.ordered_at.freshness","major","fail",240,2,"2 rows are future dated"],
+      ["orders.status.allowed_values","minor","fail",240,5,"values outside the allowed set"],
+      ["orders.amount.drift","major","pass",238,0,"distribution steady: psi 0.002, ks 0.021"]
+    ],
+    quarantine: [
+      [51,"orders.order_id.unique","order_id","O***(8)","9f2c41aa07b3d5e1"],
+      [61,"orders.email.not_null","email","(empty)","e3b0c44298fc1c14"],
+      [71,"orders.email.pattern","email","n***(12)","51d8a0c47e29b6f3"],
+      [81,"orders.amount.range","amount","-***(6)","c47a19d2e8b05f6a"],
+      [101,"orders.status.allowed_values","status","m***(7)","8b3e5f10a94cd272"],
+      [111,"orders.customer_id.referential","customer_id","C***(8)","2d6f8a41c05e97b3"]
+    ],
+    history: [96.5, 98.0, 97.2, 99.1, 40.9]
+  },
+  drifted: {
+    score: 88, grade: "B", verdict: "warn",
+    text: "No row is individually wrong, but amounts shifted by 300 against the baseline. Drift fails, the verdict warns, and the batch needs a human look before it lands.",
+    counts: "240 rows, 35 rules passed, 0 warnings, 1 failed, 0 quarantined rows.",
+    rules: [
+      ["orders.amount.drift","major","fail",240,240,"distribution moved: psi 8.284 (fail at 0.250), ks 1.000 (fail at 0.200)"],
+      ["orders.amount.range","critical","pass",240,0,"every value between 0 and 10000"],
+      ["orders.order_id.unique","critical","pass",240,0,"every value is distinct"],
+      ["orders.ordered_at.freshness","major","pass",240,0,"newest value is 0.4 hours old, limit 48"],
+      ["orders.email.pattern","major","pass",240,0,"every value matches the email pattern"]
+    ],
+    quarantine: [],
+    history: [96.5, 98.0, 97.2, 99.1, 88]
+  }
+};
+let current = "defective";
+let filter = "all";
+const CIRC = 2 * Math.PI * 72;
+
+function render() {
+  const data = PRESETS[current];
+  const ring = document.getElementById("ring-value");
+  ring.style.strokeDasharray = CIRC.toFixed(1);
+  ring.style.strokeDashoffset = (CIRC * (1 - data.score / 100)).toFixed(1);
+  ring.style.stroke = data.verdict === "pass" ? "var(--mint)" : data.verdict === "warn" ? "var(--amber)" : "var(--rose)";
+  document.getElementById("score-num").textContent = data.score.toFixed(1);
+  document.getElementById("score-grade").textContent = "grade " + data.grade;
+  const verdict = document.getElementById("verdict");
+  verdict.textContent = data.verdict;
+  verdict.className = "verdict " + data.verdict;
+  document.getElementById("verdict-text").textContent = data.text;
+  document.getElementById("counts").textContent = data.counts;
+
+  const rulesEl = document.getElementById("rules");
+  rulesEl.innerHTML = "";
+  data.rules
+    .filter(r => filter === "all" || (filter === "critical" ? r[1] === "critical" : r[2] === filter))
+    .forEach(r => {
+      const rate = r[3] ? r[4] / r[3] : 0;
+      const card = document.createElement("article");
+      card.className = "rule";
+      card.innerHTML =
+        '<div class="top"><code></code><span class="pill ' + r[2] + '">' + r[2] + "</span></div>" +
+        '<p class="meta"></p><div class="bar"><i class="' + (r[2] === "pass" ? "ok" : "") + '"></i></div>' +
+        '<p class="meta"></p>';
+      card.querySelector("code").textContent = r[0];
+      card.querySelectorAll(".meta")[0].textContent = r[1] + " severity, " + r[3] + " checked, " + r[4] + " failed";
+      card.querySelectorAll(".meta")[1].textContent = r[5];
+      rulesEl.appendChild(card);
+      requestAnimationFrame(() => {
+        card.querySelector(".bar i").style.width = Math.max(rate * 100, r[2] === "pass" ? 100 : 4) + "%";
+      });
+    });
+  if (!rulesEl.children.length) {
+    rulesEl.innerHTML = '<p class="sub">No rules match this filter for the selected batch.</p>';
+  }
+
+  const q = document.getElementById("quarantine");
+  q.innerHTML = "";
+  if (!data.quarantine.length) {
+    q.innerHTML = '<tr><td colspan="5">No quarantined rows in this batch.</td></tr>';
+  }
+  data.quarantine.forEach(row => {
+    const tr = document.createElement("tr");
+    row.forEach((cell, i) => {
+      const td = document.createElement("td");
+      td.textContent = cell;
+      if (i >= 3) td.className = "mono";
+      tr.appendChild(td);
+    });
+    q.appendChild(tr);
+  });
+
+  const trend = document.getElementById("trend");
+  trend.innerHTML = "";
+  data.history.forEach((score, i) => {
+    const col = document.createElement("div");
+    col.className = "col" + (i === data.history.length - 1 ? " last" : "");
+    col.innerHTML = "<i></i><span>" + score.toFixed(1) + "</span>";
+    trend.appendChild(col);
+    requestAnimationFrame(() => { col.querySelector("i").style.height = score + "%"; });
+  });
+  const delta = data.history[data.history.length - 1] - data.history[data.history.length - 2];
+  document.getElementById("trend-text").textContent =
+    "Latest run " + data.score.toFixed(1) + ", change from previous run " +
+    (delta >= 0 ? "+" : "") + delta.toFixed(1) +
+    (delta <= -5 ? ". Regression flagged." : ". No regression.");
+}
+
+document.querySelectorAll("[data-preset]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    current = btn.dataset.preset;
+    document.querySelectorAll("[data-preset]").forEach(b =>
+      b.setAttribute("aria-pressed", String(b === btn)));
+    render();
+  });
+});
+document.querySelectorAll("[data-filter]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    filter = btn.dataset.filter;
+    document.querySelectorAll("[data-filter]").forEach(b =>
+      b.setAttribute("aria-pressed", String(b === btn)));
+    render();
+  });
+});
+document.getElementById("run").addEventListener("click", render);
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,150 @@
+{
+  "dataset": "orders",
+  "reference_time": "2026-12-20T12:00:00Z",
+  "min_rows": 10,
+  "pass_score": 90,
+  "warn_score": 70,
+  "columns": [
+    {
+      "name": "order_id",
+      "type": "string",
+      "unique": true,
+      "pattern": "ORD-\\d+",
+      "severity": "critical"
+    },
+    {
+      "name": "customer_id",
+      "type": "string",
+      "pattern": "CUST-\\d+",
+      "references": {
+        "values": [
+          "CUST-001",
+          "CUST-002",
+          "CUST-003",
+          "CUST-004",
+          "CUST-005",
+          "CUST-006",
+          "CUST-007",
+          "CUST-008",
+          "CUST-009",
+          "CUST-010"
+        ]
+      },
+      "severity": "major"
+    },
+    {
+      "name": "email",
+      "type": "string",
+      "pattern": "[^@\\s]+@[^@\\s]+\\.[^@\\s]+",
+      "severity": "major"
+    },
+    {
+      "name": "amount",
+      "type": "number",
+      "min": 0,
+      "max": 10000,
+      "severity": "critical",
+      "drift": {
+        "baseline": [
+          20.0,
+          57.5,
+          95.0,
+          132.5,
+          170.0,
+          27.5,
+          65.0,
+          99.0,
+          136.5,
+          174.0,
+          31.5,
+          69.0,
+          106.5,
+          144.0,
+          178.0,
+          35.5,
+          73.0,
+          110.5,
+          148.0,
+          185.5,
+          43.0,
+          77.0,
+          114.5,
+          152.0,
+          189.5,
+          47.0,
+          84.5,
+          122.0,
+          156.0,
+          193.5,
+          51.0,
+          88.5,
+          126.0,
+          163.5,
+          201.0,
+          55.0,
+          92.5,
+          130.0,
+          167.5,
+          25.0,
+          62.5,
+          100.0,
+          134.0,
+          171.5,
+          29.0,
+          66.5,
+          104.0,
+          141.5,
+          179.0,
+          33.0,
+          70.5,
+          108.0,
+          145.5,
+          183.0,
+          40.5,
+          78.0,
+          112.0,
+          149.5,
+          187.0,
+          44.5
+        ],
+        "psi_warn": 0.1,
+        "psi_fail": 0.25,
+        "ks_warn": 0.15,
+        "ks_fail": 0.3,
+        "severity": "major"
+      }
+    },
+    {
+      "name": "quantity",
+      "type": "integer",
+      "min": 1,
+      "max": 20,
+      "severity": "major"
+    },
+    {
+      "name": "status",
+      "type": "string",
+      "allowed_values": [
+        "paid",
+        "shipped",
+        "pending"
+      ],
+      "severity": "minor"
+    },
+    {
+      "name": "ordered_at",
+      "type": "timestamp",
+      "max_age_hours": 48,
+      "severity": "major"
+    },
+    {
+      "name": "discount",
+      "type": "number",
+      "nullable": true,
+      "max_null_rate": 0.2,
+      "warn_null_rate": 0.15,
+      "min": 0,
+      "severity": "minor"
+    }
+  ]
+}
