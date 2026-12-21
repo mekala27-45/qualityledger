@@ -79,6 +79,37 @@ unrounded score. The CLI checks existing entries before
 appending. If a read or parse fails, it exits with code 2 and leaves
 the previous bytes intact.
 
+### Follow one rule across runs
+
+[Open the seven-run example](https://mekala27-45.github.io/qualityledger/rule-history.html).
+In the fourth synthetic batch, 25 of 100 orders have no amount. The
+dataset still scores 91.90. In the fifth, the entire column is missing,
+so the schema check fails and the null check cannot run.
+
+```sh
+cargo run -- history examples/rule-history.jsonl orders --rule orders.amount.not_null
+cargo run -- history examples/rule-history.jsonl orders --rule orders.amount.not_null --json
+cargo run -- history examples/rule-history.jsonl orders --rule orders.amount.not_null --html > rule.html
+```
+
+For your own batches, add `--track-rules` to a check with `--history`.
+For example, `cargo run -- check batch.csv contract.json --history runs.jsonl --track-rules`.
+Use an exact rule ID from the report. The plain text, JSON and offline
+HTML views retain append order, including repeated run IDs. A lookup
+without a single observed result exits with code 2.
+
+- `evaluated` includes status, severity, checked and failed counts, and
+  the rule's point deduction. For `row_count`, failed means the shortfall.
+- `not_recorded` means the entry has no rule details.
+- `not_evaluated` means the entry has details but this rule is absent.
+  The contract may have changed or a prerequisite may have failed.
+
+Both gaps have a null result in JSON. Compare thresholds and severity
+before interpreting changes across contracts. The optional `rule_results`
+field contains aggregates and rule IDs, which reveal column names.
+It excludes cell values, messages, row numbers and quarantine previews.
+Omit the flag to keep the original ledger format.
+
 ## Usage
 
 ```bash
@@ -133,6 +164,8 @@ are implemented in tree so builds are reproducible offline.
 - `src/score.rs` severity weighted score, grade, and verdict
 - `src/quarantine.rs` redacted failing rows
 - `src/history.rs` append only score ledger and trend
+- `src/rule_history.rs` optional rule aggregates and exact rule lookup
+- `src/timeline_html.rs` offline HTML view for a single rule
 - `src/report.rs` Markdown, HTML, and JSON export
 - `src/eval.rs` planted defect evaluation with exact expectations
 - `src/pattern.rs`, `src/json.rs`, `src/datetime.rs`, `src/hash.rs`
@@ -174,6 +207,4 @@ continuous integration next to the test suite.
 
 - Reference keys loaded from a second data file.
 - Categorical drift with chi square distance per column.
-- Per rule history so a single decaying check stands out from the
-  dataset score.
 - Contract diffing between runs to show which checks changed.

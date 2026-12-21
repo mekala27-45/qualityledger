@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>orders.amount.not_null · orders | QualityLedger</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#211f1c;background:#faf7ee;font:16px/1.5 system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+main{width:min(94%,70rem);margin:clamp(1rem,4vw,4rem) auto}
+header,.summary{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.5rem 2rem}
+header{padding:.65rem 0;border-top:5px solid;border-bottom:1px solid;font:700 1.4rem Georgia,serif}
+header b{border-left:.62rem solid #e7a528;padding-left:.55rem}
+small,.label,.no{font:600 .75rem/1.45 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.08em}
+.dataset{margin:2.4rem 0 .45rem;color:#7c2436}
+h1{margin:0;font:normal clamp(2rem,6vw,4.5rem)/1.08 Georgia,serif;letter-spacing:-.035em}
+.summary{margin:1rem 0 2rem;color:#514c43}
+ol{padding:0;list-style:none;border-block:2px solid #211f1c}
+li{display:grid;grid-template-columns:2rem 1.3fr 1.3fr 1fr .75fr;gap:1rem;
+  align-items:baseline;padding:1.25rem 0;break-inside:avoid}
+li+li{border-top:1px solid #c6bfaf}
+li>*{min-width:0}
+.no,.label,footer,span{color:#5e594f}
+.label,span{display:block}
+span,footer{font-size:.875rem}
+h2{font:600 1rem/1.5 ui-monospace,monospace;margin:0}
+strong{font-size:1.125rem}
+.warn{color:#794600;--fill:#c67a00}
+.fail{color:#922238;--fill:#922238}
+.gap{color:#5e594f;font-style:italic}
+.track{margin-top:.35rem;background:#e8e0cf;height:.6rem}
+.track i{display:block;background:var(--fill,currentColor);height:100%}
+.gap .track{background:repeating-linear-gradient(120deg,transparent 0 4px,#cdc5b6 4px 6px)}
+footer{max-width:78ch}
+@media(max-width:52rem){
+  li{grid-template-columns:2rem 1fr 1fr;gap:.75rem}
+  h2{grid-column:2/-1}
+  .rule{grid-column:2}
+  .score{grid-column:2/-1}
+}
+@media(max-width:28rem){
+  main{width:90%}
+  li{grid-template-columns:1.7rem 1fr;gap:.65rem}
+  .points{grid-column:2}
+}
+@media print{body{background:white}main{width:100%;margin:0}.track{print-color-adjust:exact}}
+</style></head><body><main>
+<header><b>QualityLedger</b><small>Rule history</small></header>
+<p class="dataset"><small>Dataset</small> &nbsp; <bdi>orders</bdi></p>
+<h1><bdi>orders.amount.not_null</bdi></h1>
+<div class="summary"><b>Evaluated in 5 of 7 runs</b>
+<span>Append order · Earliest entry first</span></div><ol role="list" aria-label="Runs in append order"><li><div class="no">01</div><h2><bdi>3f3dbc3f4c7c</bdi><span>2026-12-01T12:00:00Z</span></h2><div class="rule gap"><small>Rule</small><br><strong>Not recorded</strong></div>
+<div class="points gap"><div class="label">Points deducted</div>Unknown
+<div class="track" aria-hidden="true"></div></div><div class="score"><div class="label">Dataset score</div>
+<strong>100.00</strong> · pass</div></li><li><div class="no">02</div><h2><bdi>1f45be167a8a</bdi><span>2026-12-02T12:00:00Z</span></h2><div class="rule pass"><small>Rule · major</small><br><strong>pass</strong>
+<span>100 checked · 0 failed</span></div>
+<div class="points pass"><div class="label">Points deducted</div><strong>0.00</strong>
+<div class="track" aria-hidden="true"><i style="width:0.000%"></i></div></div><div class="score"><div class="label">Dataset score</div>
+<strong>100.00</strong> · pass</div></li><li><div class="no">03</div><h2><bdi>41ed0d145dfd</bdi><span>2026-12-03T12:00:00Z</span></h2><div class="rule warn"><small>Rule · major</small><br><strong>warn</strong>
+<span>100 checked · 9 failed</span></div>
+<div class="points warn"><div class="label">Points deducted</div><strong>3.27</strong>
+<div class="track" aria-hidden="true"><i style="width:40.370%"></i></div></div><div class="score"><div class="label">Dataset score</div>
+<strong>96.73</strong> · warn</div></li><li><div class="no">04</div><h2><bdi>cd6721f040f4</bdi><span>2026-12-04T12:00:00Z</span></h2><div class="rule fail"><small>Rule · major</small><br><strong>fail</strong>
+<span>100 checked · 25 failed</span></div>
+<div class="points fail"><div class="label">Points deducted</div><strong>8.10</strong>
+<div class="track" aria-hidden="true"><i style="width:100.000%"></i></div></div><div class="score"><div class="label">Dataset score</div>
+<strong>91.90</strong> · warn</div></li><li><div class="no">05</div><h2><bdi>96da810947c9</bdi><span>2026-12-05T12:00:00Z</span></h2><div class="rule gap"><small>Rule</small><br><strong>Not evaluated</strong></div>
+<div class="points gap"><div class="label">Points deducted</div>Unknown
+<div class="track" aria-hidden="true"></div></div><div class="score"><div class="label">Dataset score</div>
+<strong>75.00</strong> · fail</div></li><li><div class="no">06</div><h2><bdi>a0b7b09d29e0</bdi><span>2026-12-06T12:00:00Z</span></h2><div class="rule fail"><small>Rule · major</small><br><strong>fail</strong>
+<span>100 checked · 16 failed</span></div>
+<div class="points fail"><div class="label">Points deducted</div><strong>7.32</strong>
+<div class="track" aria-hidden="true"><i style="width:90.370%"></i></div></div><div class="score"><div class="label">Dataset score</div>
+<strong>92.68</strong> · warn</div></li><li><div class="no">07</div><h2><bdi>97e4d4566edb</bdi><span>2026-12-07T12:00:00Z</span></h2><div class="rule pass"><small>Rule · major</small><br><strong>pass</strong>
+<span>100 checked · 0 failed</span></div>
+<div class="points pass"><div class="label">Points deducted</div><strong>0.00</strong>
+<div class="track" aria-hidden="true"><i style="width:0.000%"></i></div></div><div class="score"><div class="label">Dataset score</div>
+<strong>100.00</strong> · pass</div></li></ol><footer><p>Bars compare deductions on a scale from 0 to 8.10 points.</p><p>Hatching marks missing evidence. Not recorded means the run lacks rule history. Not evaluated means the run has rule history but no result for this rule. Neither counts as a pass.</p></footer></main></body></html>

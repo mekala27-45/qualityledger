@@ -17,10 +17,12 @@ pub mod json;
 pub mod pattern;
 pub mod quarantine;
 pub mod report;
+pub mod rule_history;
 pub mod rules;
 pub mod score;
 pub mod stats;
 pub mod table;
+pub mod timeline_html;
 
 use config::Config;
 use history::{HistoryEntry, Trend};

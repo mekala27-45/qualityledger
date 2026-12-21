@@ -6,7 +6,7 @@
 //! appends are easy to spot.
 
 use crate::hash::sha256_hex;
-use crate::json::{self, Value};
+use crate::json::Value;
 
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
@@ -51,7 +51,11 @@ impl HistoryEntry {
     }
 
     pub fn to_json_line(&self) -> String {
-        Value::Object(vec![
+        Value::Object(self.fields()).to_compact()
+    }
+
+    pub(crate) fn fields(&self) -> Vec<(String, Value)> {
+        vec![
             ("run_id".to_string(), Value::Text(self.run_id.clone())),
             ("dataset".to_string(), Value::Text(self.dataset.clone())),
             ("reference_time".to_string(), Value::Text(self.reference_time.clone())),
@@ -68,22 +72,16 @@ impl HistoryEntry {
                 "quarantined_rows".to_string(),
                 Value::Number(self.quarantined_rows as f64),
             ),
-        ])
-        .to_compact()
+        ]
     }
 
     pub fn from_json_line(line: &str) -> Option<HistoryEntry> {
-        let value = json::parse(line).ok()?;
-        let count = |key: &str| {
-            let n = value.get(key)?.as_f64()?;
-            // Casting a float directly would truncate fractions and saturate on overflow.
-            if n < 0.0 || n.fract() != 0.0 || n >= usize::MAX as f64 + 1.0 {
-                return None;
-            }
-            Some(n as usize)
-        };
-        let rows = count("rows")?;
-        let quarantined_rows = count("quarantined_rows")?;
+        crate::rule_history::Record::parse(line).map(|record| record.entry)
+    }
+
+    pub(crate) fn from_value(value: &Value) -> Option<HistoryEntry> {
+        let rows = count(value, "rows")?;
+        let quarantined_rows = count(value, "quarantined_rows")?;
         let score = value.get("score")?.as_f64()?;
         let verdict = value.get("verdict")?.as_str()?;
         if quarantined_rows > rows
@@ -109,6 +107,15 @@ impl HistoryEntry {
             quarantined_rows,
         })
     }
+}
+
+pub(crate) fn count(value: &Value, key: &str) -> Option<usize> {
+    let n = value.get(key)?.as_f64()?;
+    // Casting a float directly would truncate fractions and saturate on overflow.
+    if n < 0.0 || n.fract() != 0.0 || n >= usize::MAX as f64 + 1.0 {
+        return None;
+    }
+    Some(n as usize)
 }
 
 fn hundredths(score: f64) -> i32 {

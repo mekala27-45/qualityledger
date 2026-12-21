@@ -59,7 +59,16 @@ hiding them behind one number.
 **History is append only JSON lines.** One line per run, no database,
 diffable in version control, and the trend is a pure function of the
 file. Run identifiers hash the run facts, so duplicate appends of the
-same input are recognisable.
+same input are recognisable. A run ID is a summary, so different
+inputs can share it. Rule history keeps each occurrence in file order.
+
+**Rule tracking is optional.** A tracked run adds a map keyed by exact
+rule ID. The writer takes deductions from the scorecard and records
+only aggregate counts, status, severity and points. The CLI checks
+both formats before appending. An absent map and a missing key carry
+different meanings. Neither supplies a zero or a pass. The integration
+test replays seven synthetic batches and checks the published JSON
+lines and offline page against the CLI.
 
 **Zero external crates.** The JSON parser, delimited reader, pattern
 engine, statistics, civil date conversion, and SHA-256 are small,
