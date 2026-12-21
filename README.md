@@ -156,8 +156,11 @@ continuous integration next to the test suite.
 - Drift baselines are numeric samples in the contract, at least 10
   values. Categorical drift is covered indirectly through allowed
   values and referential checks.
-- Timestamps are read as UTC. Offsets other than a trailing Z are not
-  parsed, by design, so age math never depends on a timezone database.
+- Timestamps use UTC with an optional trailing `Z`. Fractional seconds
+  must contain one or more digits and are truncated to whole seconds.
+  Convert numeric offsets to UTC before loading the file. For example,
+  `12:00:00.500+0530` becomes `06:30:00.500Z`. An invalid timestamp
+  fails the type check and cannot make a stale batch appear fresh.
 - The pattern engine covers the syntax rule contracts need. Lookahead,
   backreferences, and lazy quantifier semantics are out of scope.
 

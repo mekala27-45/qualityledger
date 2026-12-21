@@ -1,7 +1,8 @@
 //! Date and timestamp parsing for type checks and freshness rules.
 //!
 //! Accepted forms: YYYY-MM-DD and YYYY-MM-DD with a time part separated by
-//! a space or T, optional seconds, optional trailing Z. Values convert to
+//! a space or T, optional seconds with a decimal fraction, optional trailing Z.
+//! Fractions are validated before truncation to whole seconds. Values convert to
 //! seconds since the Unix epoch with the civil calendar algorithm, so age
 //! arithmetic needs no timezone database. Inputs are read as UTC.
 
@@ -59,7 +60,8 @@ pub fn parse_date(text: &str) -> Option<i64> {
 
 /// Parse a date or timestamp into epoch seconds UTC.
 pub fn parse_timestamp(text: &str) -> Option<i64> {
-    let trimmed = text.trim().trim_end_matches('Z');
+    let text = text.trim();
+    let trimmed = text.strip_suffix('Z').unwrap_or(text);
     let (date_part, time_part) = match trimmed.split_once(['T', ' ']) {
         Some((d, t)) => (d, Some(t)),
         None => (trimmed, None),
@@ -75,8 +77,17 @@ pub fn parse_timestamp(text: &str) -> Option<i64> {
     let hour = parse_fixed(parts[0], 2)?;
     let minute = parse_fixed(parts[1], 2)?;
     let second = if parts.len() == 3 {
-        // Allow fractional seconds, truncated.
-        let whole = parts[2].split('.').next()?;
+        // Validate the whole suffix before dropping subsecond precision.
+        // Otherwise an unsupported offset after the fraction looks like UTC.
+        let whole = match parts[2].split_once('.') {
+            Some((whole, fraction)) => {
+                if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                whole
+            }
+            None => parts[2],
+        };
         parse_fixed(whole, 2)?
     } else {
         0
@@ -105,6 +116,21 @@ mod tests {
         assert_eq!(parse_date("1970-01-02"), Some(86400));
         assert_eq!(parse_timestamp("1970-01-01T01:00:00Z"), Some(3600));
         assert_eq!(parse_timestamp("2026-12-19 12:00"), parse_timestamp("2026-12-19T12:00:00"));
+    }
+
+    #[test]
+    fn validates_fractions_before_truncating_to_seconds() {
+        for suffix in [".1", ".000Z", ".123456789Z", ".9Z "] {
+            let input = format!("1970-01-01T01:00:02{suffix}");
+            assert_eq!(parse_timestamp(&input), Some(3602), "{input}");
+        }
+        for suffix in [
+            ".", ".Z", ".x", ".1.2", ".5junk", ".9+0530", ".05-0400", ".9+05:30",
+            ".05-04:00", "ZZ", ".1ZZ",
+        ] {
+            let input = format!("1970-01-01T01:00:02{suffix}");
+            assert_eq!(parse_timestamp(&input), None, "{input}");
+        }
     }
 
     #[test]
