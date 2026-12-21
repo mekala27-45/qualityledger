@@ -69,7 +69,10 @@ With `--history`, each run appends one JSON line: run identifier,
 dataset, reference time, rows, score, verdict, failed rules, and
 quarantined row count. The trend view reports run count, mean, range,
 change from the previous run, and flags a regression when the score
-drops by 5 points or more. The CLI checks existing entries before
+drops by 5 points or more. History uses scores rounded to hundredths
+in memory and on disk. A drop from 68.02 to 63.02 counts as a regression,
+while a drop to 63.03 does not. The quality verdict still uses the
+unrounded score. The CLI checks existing entries before
 appending. If a read or parse fails, it exits with code 2 and leaves
 the previous bytes intact.
 

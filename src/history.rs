@@ -111,8 +111,12 @@ impl HistoryEntry {
     }
 }
 
-fn round2(n: f64) -> f64 {
-    (n * 100.0).round() / 100.0
+fn hundredths(score: f64) -> i32 {
+    (score * 100.0).round() as i32
+}
+
+fn round2(score: f64) -> f64 {
+    f64::from(hundredths(score)) / 100.0
 }
 
 pub fn parse_history(text: &str) -> Vec<HistoryEntry> {
@@ -138,24 +142,26 @@ pub struct Trend {
 
 /// Trend over the entries for one dataset, oldest first as stored.
 pub fn trend(entries: &[HistoryEntry], dataset: &str) -> Option<Trend> {
-    let mine: Vec<&HistoryEntry> = entries.iter().filter(|e| e.dataset == dataset).collect();
-    let latest = mine.last()?;
-    let previous = if mine.len() >= 2 {
-        Some(mine[mine.len() - 2].score)
-    } else {
-        None
-    };
-    let scores: Vec<f64> = mine.iter().map(|e| e.score).collect();
-    let delta = previous.map(|p| latest.score - p);
+    // The check command supplies an unrounded last entry. Use the ledger's
+    // precision even before reloading, and subtract integer hundredths so
+    // a drop from 68.02 to 63.02 cannot miss the five-point boundary.
+    let scores: Vec<f64> = entries
+        .iter()
+        .filter(|e| e.dataset == dataset)
+        .map(|e| round2(e.score))
+        .collect();
+    let latest = *scores.last()?;
+    let previous = scores.iter().rev().nth(1).copied();
+    let change = previous.map(|p| hundredths(latest) - hundredths(p));
     Some(Trend {
-        runs: mine.len(),
-        latest: latest.score,
+        runs: scores.len(),
+        latest,
         previous,
-        delta,
+        delta: change.map(|n| f64::from(n) / 100.0),
         mean: scores.iter().sum::<f64>() / scores.len() as f64,
         minimum: scores.iter().copied().fold(f64::INFINITY, f64::min),
         maximum: scores.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-        regression: delta.map_or(false, |d| d <= -5.0),
+        regression: change.is_some_and(|n| n <= -500),
         scores,
     })
 }
@@ -177,6 +183,30 @@ mod tests {
         assert_eq!(trend.delta, Some(-10.0));
         assert!(trend.regression);
         assert_eq!(trend.mean, 93.0);
+    }
+
+    #[test]
+    fn regression_matches_the_saved_precision_on_both_sides_of_five_points() {
+        for (raw, expected, flagged) in [
+            (63.03, -4.99, false),
+            (63.02, -5.0, true),
+            (63.024, -5.0, true),
+            (63.01, -5.01, true),
+        ] {
+            let entries = [entry(68.02), entry(raw)];
+            let saved: Vec<_> = entries
+                .iter()
+                .map(|e| HistoryEntry::from_json_line(&e.to_json_line()).unwrap())
+                .collect();
+            let current = trend(&entries, "orders").unwrap();
+            let replay = trend(&saved, "orders").unwrap();
+            assert_eq!(current.delta, Some(expected));
+            assert_eq!(current.regression, flagged);
+            assert_eq!(current.scores, replay.scores);
+            assert_eq!(current.mean, replay.mean);
+            assert_eq!(current.delta, replay.delta);
+            assert_eq!(current.regression, replay.regression);
+        }
     }
 
     #[test]

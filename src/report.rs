@@ -54,11 +54,11 @@ pub fn to_markdown(report: &Report) -> String {
     }
     if let Some(trend) = report.trend {
         out.push_str(&format!(
-            "- History: {} runs, mean {:.1}, range {:.1} to {:.1}",
+            "- History: {} runs, mean {:.2}, range {:.2} to {:.2}",
             trend.runs, trend.mean, trend.minimum, trend.maximum
         ));
         if let Some(delta) = trend.delta {
-            out.push_str(&format!(", change from previous run {:+.1}", delta));
+            out.push_str(&format!(", change from previous run {:+.2}", delta));
         }
         if trend.regression {
             out.push_str(", regression flagged");
@@ -138,9 +138,16 @@ pub fn to_html(report: &Report) -> String {
     ));
     if let Some(trend) = report.trend {
         out.push_str(&format!(
-            "<p>History: {} runs, mean {:.1}, latest {:.1}.</p>\n",
+            "<p>History: {} runs, mean {:.2}, latest {:.2}",
             trend.runs, trend.mean, trend.latest
         ));
+        if let Some(delta) = trend.delta {
+            out.push_str(&format!(", change from previous run {:+.2}", delta));
+        }
+        if trend.regression {
+            out.push_str(", regression flagged");
+        }
+        out.push_str(".</p>\n");
     }
     out.push_str("<table>\n<tr><th>Rule</th><th>Severity</th><th>Status</th><th>Checked</th><th>Failed</th><th>Detail</th></tr>\n");
     for result in report.results {
