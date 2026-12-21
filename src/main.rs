@@ -6,6 +6,7 @@
 //!   validate <config.json>            check a contract on its own
 //!   check <data> <config.json> [--out dir] [--history file]
 //!   history <file> <dataset>          score trend from a history file
+//!   history <file> <dataset> --rule <id> [--json]
 //!
 //! Exit codes: 0 pass or warn verdict, 1 fail verdict or failed gate,
 //! 2 usage error, unreadable input, or refused config.
@@ -14,6 +15,8 @@ use qualityledger::config::parse_config;
 use qualityledger::eval;
 use qualityledger::history::{trend, HistoryEntry};
 use qualityledger::report::{to_html, to_json, to_markdown, Report};
+use qualityledger::rule_history;
+use qualityledger::rules::RuleResult;
 use qualityledger::table::{load, Format};
 use qualityledger::{run_check, trend_for};
 use std::fs::OpenOptions;
@@ -32,6 +35,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("usage: qualityledger <demo|eval|validate|check|history>");
             eprintln!("  check <data.csv|data.tsv|data.jsonl> <config.json> [--out dir] [--history file]");
+            eprintln!("  history <file> <dataset> [--rule <id> [--json]]");
             ExitCode::from(2)
         }
     }
@@ -146,7 +150,11 @@ fn history_entries(text: &str) -> io::Result<Vec<HistoryEntry>> {
         .collect()
 }
 
-fn append_history(path: &str, entry: &HistoryEntry) -> io::Result<Vec<HistoryEntry>> {
+fn append_history(
+    path: &str,
+    entry: &HistoryEntry,
+    results: &[RuleResult],
+) -> io::Result<Vec<HistoryEntry>> {
     let prior = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -157,7 +165,11 @@ fn append_history(path: &str, entry: &HistoryEntry) -> io::Result<Vec<HistoryEnt
     if !prior.is_empty() && !prior.ends_with('\n') {
         line.push('\n');
     }
-    line.push_str(&entry.to_json_line());
+    let record = rule_history::record_line(entry, results);
+    if HistoryEntry::from_json_line(&record).is_none() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid rule results"));
+    }
+    line.push_str(&record);
     line.push('\n');
     // Never rewrite old runs, even when the write fails partway through.
     OpenOptions::new()
@@ -290,7 +302,7 @@ fn check(args: &[String]) -> ExitCode {
     // History: read prior entries, append this run, trend over all.
     let mut trend_value = None;
     if let Some(path) = &history_path {
-        match append_history(path, &outcome.history_entry) {
+        match append_history(path, &outcome.history_entry, &outcome.results) {
             Ok(entries) => trend_value = trend_for(&entries, &config),
             Err(e) => {
                 eprintln!("cannot append history {}: {}", path, e);
@@ -364,14 +376,45 @@ fn check(args: &[String]) -> ExitCode {
 }
 
 fn history_command(args: &[String]) -> ExitCode {
-    if args.len() < 2 {
-        eprintln!("usage: qualityledger history <file> <dataset>");
-        return ExitCode::from(2);
-    }
+    let rule = match args {
+        [_, _] => None,
+        [_, _, flag, id] if flag == "--rule" => Some((id, false)),
+        [_, _, flag, id, output] if flag == "--rule" && output == "--json" => Some((id, true)),
+        _ => {
+            eprintln!("usage: qualityledger history <file> <dataset> [--rule <id> [--json]]");
+            return ExitCode::from(2);
+        }
+    };
     let text = match read_file(&args[0]) {
         Ok(text) => text,
         Err(code) => return code,
     };
+    if let Some((id, json)) = rule {
+        let report = match rule_history::timeline(&text, &args[1], id) {
+            Ok(report) => report,
+            Err(e) => {
+                eprintln!("cannot read history {}: {}", args[0], e);
+                return ExitCode::from(2);
+            }
+        };
+        if json {
+            print!("{}", report.to_pretty());
+        } else {
+            println!("{id} (ledger order)");
+            for run in report.get("runs").unwrap().as_array().unwrap() {
+                let field = |key| run.get(key).unwrap().cell_text();
+                let counts = match run.get("checked").unwrap().as_f64() {
+                    Some(n) => format!("checked {n}, failed {}", field("failed")),
+                    None => "counts unavailable".to_string(),
+                };
+                println!(
+                    "{} {} {:14} {} {}",
+                    field("run_id"), field("reference_time"), field("status"), counts, field("metrics")
+                );
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
     let entries = match history_entries(&text) {
         Ok(entries) => entries,
         Err(e) => {

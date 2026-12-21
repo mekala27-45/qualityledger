@@ -17,6 +17,7 @@ pub mod json;
 pub mod pattern;
 pub mod quarantine;
 pub mod report;
+pub mod rule_history;
 pub mod rules;
 pub mod score;
 pub mod stats;
