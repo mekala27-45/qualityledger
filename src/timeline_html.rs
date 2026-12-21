@@ -58,8 +58,7 @@ fn metrics(out: &mut String, values: &Value) {
         out.push_str(r#"<span>No additional metrics</span>"#);
     }
     for (name, value) in items {
-        // Counts include only failures outside the allowance. Plot the
-        // observed rate, which can be positive even on a passing batch.
+        // The observed rate can be positive even on a passing batch.
         if name == "null_rate" {
             let percent = 100.0 * value.as_f64().unwrap();
             write!(
@@ -131,10 +130,9 @@ pub(super) fn render(report: &Value) -> String {
             write!(
                 out,
                 r#"<div class="rule {status}"><small>Rule</small><br><strong>{status}</strong>
-<span>{} checked · {} failed</span></div>
+<span>{}</span></div>
 <div class="metrics {status}">"#,
-                field(run, "checked"),
-                field(run, "failed")
+                super::rule_counts(&rule, run)
             ).unwrap();
             metrics(&mut out, run.get("metrics").unwrap());
             out.push_str("</div>");
@@ -149,7 +147,7 @@ pub(super) fn render(report: &Value) -> String {
     }
     out.push_str("</ol><footer>");
     if rule.ends_with(".not_null") {
-        out.push_str("<p>Bars show the measured null rate from 0% to 100%. Values within the allowance do not count as failures.</p>");
+        out.push_str("<p>Bars show the measured null rate from 0% to 100%. A warning means the rate crossed the watch threshold. The rule fails only above the maximum allowed rate.</p>");
     }
     out.push_str(
         "<p>Hatching marks missing measurements. An older summary can confirm a failure \
