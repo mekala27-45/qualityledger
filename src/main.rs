@@ -328,7 +328,7 @@ fn check(args: &[String]) -> ExitCode {
     }
     if let Some(trend) = &trend_value {
         println!(
-            "history: {} runs, mean {:.1}, latest {:.1}{}",
+            "history: {} runs, mean {:.2}, latest {:.2}{}",
             trend.runs,
             trend.mean,
             trend.latest,
@@ -382,11 +382,11 @@ fn history_command(args: &[String]) -> ExitCode {
     match trend(&entries, &args[1]) {
         Some(trend) => {
             println!(
-                "{}: {} runs, latest {:.1}, mean {:.1}, range {:.1} to {:.1}",
+                "{}: {} runs, latest {:.2}, mean {:.2}, range {:.2} to {:.2}",
                 args[1], trend.runs, trend.latest, trend.mean, trend.minimum, trend.maximum
             );
             if let Some(delta) = trend.delta {
-                println!("change from previous run {:+.1}", delta);
+                println!("change from previous run {:+.2}", delta);
             }
             if trend.regression {
                 println!("regression flagged: drop of 5 points or more");
@@ -396,7 +396,7 @@ fn history_command(args: &[String]) -> ExitCode {
                 trend
                     .scores
                     .iter()
-                    .map(|s| format!("{:.1}", s))
+                    .map(|s| format!("{:.2}", s))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
