@@ -44,7 +44,7 @@ fn an_offset_after_fractional_seconds_cannot_make_a_stale_batch_look_fresh() {
     let table = load(
         "t",
         Format::Csv,
-        "seen_at\n2026-01-01T11:00:00.125Z\n2026-01-01T13:00:00.500+05:30\n",
+        "seen_at\n2026-01-01T11:00:00.125Z\n2026-01-01T13:00:00.500+0530\n",
     )
     .unwrap();
     let outcome = run_check(&table, &config);
@@ -55,7 +55,7 @@ fn an_offset_after_fractional_seconds_cannot_make_a_stale_batch_look_fresh() {
     assert_eq!(outcome.quarantine[0].row, 2);
     assert_eq!(outcome.quarantine[0].rules, ["dataset.seen_at.type"]);
 
-    let bad_reference = contract.replace(".000Z", ".000-04:00");
+    let bad_reference = contract.replace(".000Z", ".000-0400");
     assert!(parse_config(&bad_reference).is_err());
 }
 

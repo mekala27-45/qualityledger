@@ -125,7 +125,8 @@ mod tests {
             assert_eq!(parse_timestamp(&input), Some(3602), "{input}");
         }
         for suffix in [
-            ".", ".Z", ".x", ".1.2", ".5junk", ".9+05:30", ".05-04:00", "ZZ", ".1ZZ",
+            ".", ".Z", ".x", ".1.2", ".5junk", ".9+0530", ".05-0400", ".9+05:30",
+            ".05-04:00", "ZZ", ".1ZZ",
         ] {
             let input = format!("1970-01-01T01:00:02{suffix}");
             assert_eq!(parse_timestamp(&input), None, "{input}");
