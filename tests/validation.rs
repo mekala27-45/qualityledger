@@ -73,6 +73,87 @@ fn blank_lines_are_distinct_from_quoted_nulls() {
 }
 
 #[test]
+fn malformed_quotes_are_refused_at_the_physical_line() {
+    for format in [Format::Csv, Format::Tsv] {
+        for (input, line, reason) in [
+            ("amount\n\"1\"2\n", 2, "after closing quote"),
+            ("am\"ount\n12", 1, "quote in unquoted field"),
+            ("amount\n\"private\" \n", 2, "after closing quote"),
+            ("amount\r\n\"a\r\nb\"\r\npri\"vate", 4, "quote in unquoted field"),
+            ("amount\r\"a\nb\"private", 3, "after closing quote"),
+            ("amount\n\n\"private\nmore", 3, "unterminated quoted field"),
+        ] {
+            let err = load("t", format.clone(), input).unwrap_err();
+            assert!(err.starts_with(&format!("line {}:", line)), "{err}");
+            assert!(err.contains(reason), "{err}");
+            assert!(!err.contains("private"));
+        }
+    }
+    let err = load("t", Format::Csv, "a,b\r\n1,\"x\ny\"\r\n2").unwrap_err();
+    assert!(err.starts_with("line 4 has 1 fields"), "{err}");
+}
+
+#[test]
+fn record_endings_separate_numbers_and_survive_inside_quoted_fields() {
+    for (format, sep) in [(Format::Csv, ','), (Format::Tsv, '\t')] {
+        let amounts = load("t", format.clone(), "amount\n1\r2\n").unwrap();
+        assert_eq!(amounts.column_values("amount"), ["1", "2"]);
+        for end in ["\r\n", "\r", "\n"] {
+            let input = format!(
+                "id{sep}note{end}1{sep}\"α{sep}\"\"β\"\"{end}γ\"{end}{end}2{sep}{end}3{sep}\"\""
+            );
+            let table = load("t", format.clone(), &input).unwrap();
+            assert_eq!(table.rows.len(), 3);
+            assert_eq!(table.cell(0, 1), format!("α{sep}\"β\"{end}γ"));
+            assert_eq!(table.cell(1, 1), "");
+            assert_eq!(table.cell(2, 1), "");
+            let raw = qualityledger::table::parse_delimited(&input, sep).unwrap();
+            assert!(raw[2].is_empty());
+            assert_eq!(raw[1], table.rows[0]);
+        }
+    }
+}
+
+#[test]
+fn malformed_amount_stops_before_history_or_report_writes() {
+    let dir = std::env::temp_dir().join(format!("qualityledger-quotes-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let history = dir.join("history.jsonl");
+    let prior = qualityledger::history::HistoryEntry::new("t", "", 1, 100.0, "pass", vec![], 0)
+        .to_json_line();
+    fs::write(&history, &prior).unwrap();
+    let config = dir.join("config.json");
+    fs::write(
+        &config,
+        r#"{"columns":[{"name":"amount","type":"integer","min":10,"severity":"critical"}]}"#,
+    )
+    .unwrap();
+    for ext in ["csv", "tsv"] {
+        let data = dir.join(format!("amounts.{ext}"));
+        fs::write(&data, "amount\n\"1\"2\n").unwrap();
+        let out = dir.join("reports");
+        let result = Command::new(env!("CARGO_BIN_EXE_qualityledger"))
+            .arg("check")
+            .arg(&data)
+            .arg(&config)
+            .arg("--history")
+            .arg(&history)
+            .arg("--out")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("data refused: line 2"));
+        assert_eq!(fs::read_to_string(&history).unwrap(), prior);
+        assert!(!out.exists());
+        fs::remove_file(data).unwrap();
+    }
+    fs::remove_file(config).unwrap();
+    fs::remove_file(history).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn json_numbers_reach_range_checks_before_display_rounding() {
     let config = parse_config(
         r#"{"columns":[{"name":"amount","type":"number","min":0,"severity":"critical"}]}"#,

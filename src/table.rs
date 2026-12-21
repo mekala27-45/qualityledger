@@ -92,93 +92,110 @@ fn load_delimited(
     text: &str,
     delimiter: char,
 ) -> Result<Table, String> {
-    let records = parse_delimited(text, delimiter)?;
-    let mut iter = records.into_iter();
-    let columns = iter.next().ok_or("input has no header row")?;
-    check_header(&columns)?;
+    let mut columns: Option<Vec<String>> = None;
     let mut rows = Vec::new();
-    for (offset, record) in iter.enumerate() {
-        if record.is_empty() {
-            continue; // tolerate blank lines between records
+    read_records(text, delimiter, |line, record| {
+        if let Some(header) = &columns {
+            if record.is_empty() {
+                return Ok(()); // tolerate blank lines between records
+            }
+            if record.len() != header.len() {
+                return Err(format!(
+                    "line {} has {} fields, header has {}",
+                    line,
+                    record.len(),
+                    header.len()
+                ));
+            }
+            rows.push(record);
+        } else {
+            check_header(&record).map_err(|e| format!("line {}: {}", line, e))?;
+            columns = Some(record);
         }
-        if record.len() != columns.len() {
-            return Err(format!(
-                "row {} has {} fields, header has {}",
-                offset + 2,
-                record.len(),
-                columns.len()
-            ));
-        }
-        rows.push(record);
-    }
+        Ok(())
+    })?;
+    let columns = columns.ok_or("input has no header row")?;
     Ok(Table { name: name.to_string(), format, columns, rows })
 }
 
 /// Delimited text parser with quoted fields, escaped quotes, and
-/// newlines inside quotes.
+/// newlines inside quotes. A blank line has no fields, while "" is one cell.
 pub fn parse_delimited(text: &str, delimiter: char) -> Result<Vec<Vec<String>>, String> {
-    let chars: Vec<char> = text.chars().collect();
     let mut records = Vec::new();
-    let mut record: Vec<String> = Vec::new();
+    read_records(text, delimiter, |_, record| {
+        records.push(record);
+        Ok(())
+    })?;
+    Ok(records)
+}
+
+/// Pass the starting physical line with each record so a multiline field
+/// cannot shift later diagnostics. Preserve the original line endings in cells.
+fn read_records(
+    text: &str,
+    delimiter: char,
+    mut emit: impl FnMut(usize, Vec<String>) -> Result<(), String>,
+) -> Result<(), String> {
+    #[derive(PartialEq)]
+    enum State {
+        Start,
+        Plain,
+        Quoted(usize),
+        Closed,
+    }
+
+    let mut chars = text.chars().peekable();
+    let mut record = Vec::new();
     let mut field = String::new();
-    let mut in_quotes = false;
-    let mut quoted_field = false;
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if in_quotes {
-            if ch == '"' {
-                if chars.get(i + 1) == Some(&'"') {
-                    field.push('"');
-                    i += 2;
-                    continue;
+    let mut state = State::Start;
+    let mut line = 1;
+    let mut start = 1;
+    while let Some(ch) = chars.next() {
+        if ch == '\r' || ch == '\n' {
+            let crlf = ch == '\r' && chars.next_if_eq(&'\n').is_some();
+            if matches!(state, State::Quoted(_)) {
+                field.push(ch);
+                if crlf {
+                    field.push('\n');
                 }
-                in_quotes = false;
-                i += 1;
-                continue;
-            }
-            field.push(ch);
-            i += 1;
-            continue;
-        }
-        match ch {
-            '"' if field.is_empty() && !quoted_field => {
-                in_quotes = true;
-                quoted_field = true;
-                i += 1;
-            }
-            c if c == delimiter => {
-                record.push(std::mem::take(&mut field));
-                quoted_field = false;
-                i += 1;
-            }
-            '\r' => {
-                i += 1;
-            }
-            '\n' => {
-                // A blank line has no fields. A quoted empty cell is still a value
-                // and must reach the null check, even in a single-column file.
-                if quoted_field || !field.is_empty() || !record.is_empty() {
+            } else {
+                if state != State::Start || !record.is_empty() {
                     record.push(std::mem::take(&mut field));
                 }
-                quoted_field = false;
-                records.push(std::mem::take(&mut record));
-                i += 1;
+                emit(start, std::mem::take(&mut record))?;
+                state = State::Start;
+                start = line + 1;
             }
-            c => {
-                field.push(c);
-                i += 1;
+            line += 1;
+        } else if matches!(state, State::Quoted(_)) {
+            if ch == '"' && chars.next_if_eq(&'"').is_none() {
+                state = State::Closed;
+            } else {
+                field.push(ch);
             }
+        } else if ch == delimiter {
+            record.push(std::mem::take(&mut field));
+            state = State::Start;
+        } else if state == State::Closed {
+            return Err(format!("line {}: unexpected text after closing quote", line));
+        } else if ch == '"' {
+            if state != State::Start {
+                return Err(format!("line {}: quote in unquoted field", line));
+            }
+            state = State::Quoted(line);
+        } else {
+            field.push(ch);
+            state = State::Plain;
         }
     }
-    if in_quotes {
-        return Err("unterminated quoted field".to_string());
+    if let State::Quoted(opening) = state {
+        return Err(format!("line {}: unterminated quoted field", opening));
     }
-    if !field.is_empty() || !record.is_empty() || quoted_field {
+    if state != State::Start || !record.is_empty() {
         record.push(field);
-        records.push(record);
+        emit(start, record)?;
     }
-    Ok(records)
+    Ok(())
 }
 
 fn load_json_lines(name: &str, text: &str) -> Result<Table, String> {
