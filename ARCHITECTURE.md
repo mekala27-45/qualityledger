@@ -58,8 +58,11 @@ hiding them behind one number.
 
 **History is append only JSON lines.** One line per run, no database,
 diffable in version control, and the trend is a pure function of the
-file. Run identifiers hash the run facts, so duplicate appends of the
-same input are recognisable.
+file. Run identifiers summarize the dataset, reference time, row count,
+score and failed rules. Two different batches can share those facts.
+Rule timelines preserve every line in append order, even when the
+identifiers match. The CLI validates all detail records before an append.
+Older summaries remain readable without inferring passes for missing checks.
 
 **Zero external crates.** The JSON parser, delimited reader, pattern
 engine, statistics, civil date conversion, and SHA-256 are small,

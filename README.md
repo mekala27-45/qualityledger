@@ -68,9 +68,9 @@ repeated values across runs.
 
 ## History
 
-With `--history`, each run appends one JSON line: run identifier,
-dataset, reference time, rows, score, verdict, failed rules, and
-quarantined row count. The trend view reports run count, mean, range,
+With `--history`, each run appends one JSON line with the run identifier,
+dataset, reference time, rows, score, verdict, failed rules, quarantined
+row count and an aggregate for each check. The trend view reports run count, mean, range,
 change from the previous run, and flags a regression when the score
 drops by 5 points or more. History uses scores rounded to hundredths
 in memory and on disk. A drop from 68.02 to 63.02 counts as a regression,
@@ -78,6 +78,33 @@ while a drop to 63.03 does not. The quality verdict still uses the
 unrounded score. The CLI checks existing entries before
 appending. If a read or parse fails, it exits with code 2 and leaves
 the previous bytes intact.
+
+### Follow a single rule
+
+A batch can still score 100 when the fraction of missing discounts
+climbs from 2% to 12%. Both rates are below the sample contract's 15%
+warning threshold. Use the rule ID from a report to see each observation
+in file order, including repeated runs.
+
+```bash
+cargo run -- history history.jsonl orders --rule orders.discount.not_null
+cargo run -- history history.jsonl orders --rule orders.amount.drift --json
+```
+
+Each entry in `rule_results` stores the status, checked and failed counts,
+and selected measurements when available. These include null rate, the age
+in hours of the newest valid timestamp, future row count, PSI and KS.
+Cell values, row numbers and previews stay out of history. A row count
+failure measures the shortfall. A drift check can warn with zero failures
+when fewer than ten numeric observations are available.
+
+The JSON view returns `dataset`, `rule` and a `runs` array. Each run includes
+its ID, reference time, status, counts and metrics. Older entries still
+show a failure if they list the rule in `failed_rules`. Otherwise they
+show `unrecorded`. A newer entry that skipped a check shows
+`not_evaluated`. Unavailable counts are JSON null. A rule with no recorded
+observations exits with code 2. Compare thresholds separately if the
+contract changed between runs.
 
 ## Usage
 
@@ -133,6 +160,7 @@ are implemented in tree so builds are reproducible offline.
 - `src/score.rs` severity weighted score, grade, and verdict
 - `src/quarantine.rs` redacted failing rows
 - `src/history.rs` append only score ledger and trend
+- `src/rule_history.rs` aggregate measurements and rule timelines
 - `src/report.rs` Markdown, HTML, and JSON export
 - `src/eval.rs` planted defect evaluation with exact expectations
 - `src/pattern.rs`, `src/json.rs`, `src/datetime.rs`, `src/hash.rs`
@@ -174,6 +202,4 @@ continuous integration next to the test suite.
 
 - Reference keys loaded from a second data file.
 - Categorical drift with chi square distance per column.
-- Per rule history so a single decaying check stands out from the
-  dataset score.
 - Contract diffing between runs to show which checks changed.
