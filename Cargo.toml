@@ -1,0 +1,14 @@
+[package]
+name = "qualityledger"
+version = "0.1.0"
+edition = "2021"
+description = "Data quality checker in Rust with schema, type, uniqueness, range, pattern, referential, freshness, and drift checks, severity scoring, redacted quarantine, and score history."
+license = "MIT"
+readme = "README.md"
+
+# No external crates on purpose: the JSON parser, delimited text reader,
+# pattern matcher, statistics, and hashing are built on the standard
+# library so builds stay reproducible offline.
+
+[profile.release]
+opt-level = 3
