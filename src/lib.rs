@@ -22,7 +22,6 @@ pub mod rules;
 pub mod score;
 pub mod stats;
 pub mod table;
-pub mod timeline_html;
 
 use config::Config;
 use history::{HistoryEntry, Trend};

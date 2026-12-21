@@ -1,188 +1,237 @@
-//! Optional per-rule aggregates. Never serialize messages, row indexes or cell data.
+//! Aggregate observations for a single rule, in ledger order.
 
-use crate::config::Severity;
 use crate::history::{count, HistoryEntry};
 use crate::json::{self, Value};
-use crate::RunOutcome;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
+use crate::rules::RuleResult;
+use std::collections::HashSet;
 
-#[derive(Debug)]
-pub struct Observation {
-    pub severity: String,
-    pub status: String,
-    pub checked: usize,
-    pub failed: usize,
-    pub deduction: f64,
-}
-
-impl Observation {
-    fn to_json(&self) -> Value {
-        Value::Object(vec![
-            ("status".into(), Value::Text(self.status.clone())),
-            ("severity".into(), Value::Text(self.severity.clone())),
-            ("checked".into(), Value::Number(self.checked as f64)),
-            ("failed".into(), Value::Number(self.failed as f64)),
-            ("deduction".into(), Value::Number(self.deduction)),
-        ])
+fn allowed_metric(kind: &str, name: &str, n: f64, checked: usize) -> bool {
+    if !n.is_finite() || n < 0.0 {
+        return false;
     }
-
-    fn parse(value: &Value, row_count: bool) -> Option<Self> {
-        let status = value.get("status")?.as_str()?;
-        let severity = Severity::parse(value.get("severity")?.as_str()?)?;
-        let checked = count(value, "checked")?;
-        let failed = count(value, "failed")?;
-        let deduction = value.get("deduction")?.as_f64()?;
-        // The minimum-row rule counts the shortfall, which can exceed the batch size.
-        if !row_count && failed > checked {
-            return None;
-        }
-        match status {
-            "pass" if deduction == 0.0 && failed == 0 => {}
-            "warn" if deduction > 0.0 && deduction <= severity.weight() / 2.0 => {}
-            "fail" if deduction > 0.0 && deduction <= severity.weight() => {}
-            _ => return None,
-        }
-        Some(Self { severity: severity.name().into(), status: status.into(), checked, failed, deduction })
+    match (kind, name) {
+        ("not_null", "null_rate") => checked > 0 && n <= 1.0,
+        ("freshness", "future_rows") => n.fract() == 0.0 && n <= checked as f64,
+        ("freshness", "newest_age_hours") | ("drift", "psi") => true,
+        ("drift", "ks") => n <= 1.0,
+        _ => false,
     }
 }
 
-/// Append these aggregates only when the caller explicitly requests them.
-pub fn tracked_line(outcome: &RunOutcome) -> String {
-    let costs: BTreeMap<_, _> = outcome.card.deductions.iter()
-        .map(|(id, points)| (id.as_str(), *points))
-        .collect();
-    let mut fields = outcome.history_entry.fields();
-    let results = outcome.results.iter().map(|result| {
-        let observation = Observation {
-            severity: result.severity.name().into(),
-            status: result.status.name().into(),
-            checked: result.checked,
-            failed: result.failed,
-            deduction: costs.get(result.id.as_str()).copied().unwrap_or(0.0),
-        };
-        (result.id.clone(), observation.to_json())
-    }).collect();
-    fields.push(("rule_results".into(), Value::Object(results)));
+fn valid_counts(kind: &str, status: &str, rows: usize, checked: usize, failed: usize) -> bool {
+    let binary = if failed == 0 { "pass" } else { "fail" };
+    // A shortfall can exceed the batch size. A schema check examines one
+    // column, including on a table with no data rows.
+    match kind {
+        "row_count" => return checked == rows && status == binary,
+        "schema" => return checked == 1 && failed <= 1 && status == binary,
+        _ if checked > rows || failed > checked => return false,
+        _ => {}
+    }
+    match kind {
+        "not_null" => checked == rows && (status == "pass") == (failed == 0),
+        "freshness" if checked == 0 => status == "fail",
+        "drift" if checked < 10 => status == "warn" && failed == 0,
+        "drift" => failed == if status == "fail" { checked } else { 0 },
+        "type" | "unique" | "range" | "pattern" | "allowed_values" | "referential"
+        | "freshness" => status == binary,
+        _ => false,
+    }
+}
+
+/// Keep the summary fields intact. Only persist selected aggregates, since
+/// messages, samples and even a single-value mean can expose source data.
+pub fn record_line(entry: &HistoryEntry, results: &[RuleResult]) -> String {
+    let mut fields = entry.fields();
+    let mut rules = Vec::with_capacity(results.len());
+    for r in results {
+        let metrics = r.metrics.iter()
+            .filter(|(k, n)| allowed_metric(r.kind, k, *n, r.checked))
+            .map(|(k, n)| (k.clone(), Value::Number(*n)))
+            .collect();
+        let detail = Value::Object(vec![
+            ("status".into(), Value::Text(r.status.name().into())),
+            ("checked".into(), Value::Number(r.checked as f64)),
+            ("failed".into(), Value::Number(r.failed as f64)),
+            ("metrics".into(), Value::Object(metrics)),
+        ]);
+        rules.push((r.id.clone(), detail));
+    }
+    fields.push(("rule_results".into(), Value::Object(rules)));
     Value::Object(fields).to_compact()
 }
 
-pub(crate) struct Record {
-    pub entry: HistoryEntry,
-    rules: Option<BTreeMap<String, Observation>>,
-}
-
-impl Record {
-    pub(crate) fn parse(line: &str) -> Option<Self> {
-        let value = json::parse(line).ok()?;
-        let entry = HistoryEntry::from_value(&value)?;
-        let Some(details) = value.get("rule_results") else {
-            return Some(Self { entry, rules: None });
-        };
-        let mut rules = BTreeMap::new();
+/// Validate the whole record even for summary queries and appends. A missing
+/// rule_results field is a legacy record. A present but invalid one is an error.
+pub(crate) fn read_record(line: &str) -> Option<(HistoryEntry, Value)> {
+    let doc = json::parse(line).ok()?;
+    let entry = HistoryEntry::from_value(&doc)?;
+    if let Some(rules) = doc.get("rule_results") {
+        let mut failures: HashSet<_> = entry.failed_rules.iter().map(String::as_str).collect();
         let prefix = format!("{}.", entry.dataset);
-        let row_count = format!("{}row_count", prefix);
-        let mut failures: BTreeSet<&str> = entry.failed_rules.iter().map(String::as_str).collect();
         if failures.len() != entry.failed_rules.len() {
             return None;
         }
-        for (id, data) in details.as_object()? {
-            if !id.starts_with(&prefix) || id.len() == prefix.len() {
+        rules.get(&format!("{prefix}row_count"))?;
+        for (id, detail) in rules.as_object()? {
+            let suffix = id.strip_prefix(&prefix)?;
+            let status = detail.get("status")?.as_str()?;
+            let checked = count(detail, "checked")?;
+            let failed = count(detail, "failed")?;
+            if detail.as_object()?.len() != 4
+                || !matches!(status, "pass" | "warn" | "fail")
+                || failures.remove(id.as_str()) != (status == "fail")
+            {
                 return None;
             }
-            let obs = Observation::parse(data, id == &row_count)?;
-            if obs.status == "fail" && !failures.remove(id.as_str()) {
+            let kind = if suffix == "row_count" {
+                suffix
+            } else {
+                let (column, kind) = suffix.rsplit_once('.')?;
+                if column.is_empty() || kind == "row_count" {
+                    return None;
+                }
+                kind
+            };
+            if !valid_counts(kind, status, entry.rows, checked, failed) {
                 return None;
             }
-            rules.insert(id.clone(), obs);
+            for (name, value) in detail.get("metrics")?.as_object()? {
+                if !allowed_metric(kind, name, value.as_f64()?, checked) {
+                    return None;
+                }
+            }
         }
-        if !failures.is_empty() || rules.get(&row_count)?.checked != entry.rows {
+        if !failures.is_empty() {
             return None;
         }
-        Some(Self { entry, rules: Some(rules) })
     }
+    Some((entry, doc))
 }
 
-#[derive(Debug)]
-pub struct Run {
-    pub run_id: String,
-    pub reference_time: String,
-    pub score: f64,
-    pub verdict: String,
-    pub state: &'static str,
-    pub result: Option<Observation>,
-}
-
-#[derive(Debug)]
-pub struct Timeline {
-    pub dataset: String,
-    pub rule: String,
-    pub runs: Vec<Run>,
-}
-
-impl Timeline {
-    /// Select by exact rule ID, retaining gaps in the requested dataset only.
-    pub fn read(text: &str, dataset: &str, rule: &str) -> Result<Self, String> {
-        let mut runs = Vec::new();
-        for (index, line) in text.lines().enumerate() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let Record { entry, rules } = Record::parse(line)
-                .ok_or_else(|| format!("invalid entry on line {}", index + 1))?;
-            if entry.dataset != dataset {
-                continue;
-            }
-            let (state, result) = match rules {
-                None => ("not_recorded", None),
-                Some(mut rules) => match rules.remove(rule) {
-                    None => ("not_evaluated", None),
-                    Some(observation) => ("evaluated", Some(observation)),
-                },
+/// Return every run for this dataset, including gaps. A legacy summary can
+/// prove a failure, but silence there says nothing about passes or warnings.
+pub fn timeline(text: &str, dataset: &str, rule: &str) -> Result<Value, String> {
+    let mut runs = Vec::new();
+    let mut seen = false;
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let (entry, doc) = read_record(line)
+            .ok_or_else(|| format!("invalid entry on line {}", i + 1))?;
+        if entry.dataset != dataset {
+            continue;
+        }
+        let results = doc.get("rule_results");
+        let mut fields = vec![
+            ("run_id".into(), Value::Text(entry.run_id)),
+            ("reference_time".into(), Value::Text(entry.reference_time)),
+            ("score".into(), Value::Number(entry.score)),
+            ("verdict".into(), Value::Text(entry.verdict)),
+        ];
+        if let Some(Value::Object(detail)) = results.and_then(|r| r.get(rule)) {
+            seen = true;
+            fields.extend_from_slice(detail);
+        } else {
+            let status = if results.is_some() {
+                "not_evaluated"
+            } else if entry.failed_rules.iter().any(|id| id == rule) {
+                seen = true;
+                "fail"
+            } else {
+                "unrecorded"
             };
-            runs.push(Run {
-                run_id: entry.run_id,
-                reference_time: entry.reference_time,
-                score: entry.score,
-                verdict: entry.verdict,
-                state,
-                result,
-            });
+            fields.push(("status".into(), Value::Text(status.into())));
+            fields.push(("checked".into(), Value::Null));
+            fields.push(("failed".into(), Value::Null));
+            fields.push(("metrics".into(), Value::Object(Vec::new())));
         }
-        if !runs.iter().any(|run| run.result.is_some()) {
-            return Err("no recorded result for this dataset and rule. Check the ID and use --track-rules on new runs".into());
-        }
-        Ok(Self { dataset: dataset.into(), rule: rule.into(), runs })
+        runs.push(Value::Object(fields));
+    }
+    if !seen {
+        return Err(format!("no recorded observations for {rule} in {dataset}"));
+    }
+    Ok(Value::Object(vec![
+        ("dataset".into(), Value::Text(dataset.into())),
+        ("rule".into(), Value::Text(rule.into())),
+        ("runs".into(), Value::Array(runs)),
+    ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parse_config;
+    use crate::run_check;
+    use crate::table::{load, Format};
+
+    fn record(config: &str, csv: &str) -> String {
+        let config = parse_config(config).unwrap();
+        let table = load("orders", Format::Csv, csv).unwrap();
+        let outcome = run_check(&table, &config);
+        let line = record_line(&outcome.history_entry, &outcome.results);
+        assert!(HistoryEntry::from_json_line(&line).is_some());
+        line
     }
 
-    pub fn to_json(&self) -> Value {
-        let runs = self.runs.iter().map(|run| Value::Object(vec![
-            ("run_id".into(), Value::Text(run.run_id.clone())),
-            ("reference_time".into(), Value::Text(run.reference_time.clone())),
-            ("score".into(), Value::Number(run.score)),
-            ("verdict".into(), Value::Text(run.verdict.clone())),
-            ("state".into(), Value::Text(run.state.into())),
-            ("result".into(), run.result.as_ref().map_or(Value::Null, Observation::to_json)),
-        ])).collect();
-        Value::Object(vec![
-            ("dataset".into(), Value::Text(self.dataset.clone())),
-            ("rule".into(), Value::Text(self.rule.clone())),
-            ("runs".into(), Value::Array(runs)),
-        ])
+    #[test]
+    fn rising_null_rate_is_visible_at_the_same_score_and_run_id() {
+        let config = r#"{"dataset":"orders","columns":[
+            {"name":"amount","type":"number","nullable":true,"max_null_rate":0.5}
+        ]}"#;
+        let a = record(config, "amount\n10\n20\n");
+        let b = record(config, "amount\n10\nNULL\n");
+        let first = HistoryEntry::from_json_line(&a).unwrap();
+        let second = HistoryEntry::from_json_line(&b).unwrap();
+        assert_eq!(first.score, second.score);
+        assert_eq!(first.run_id, second.run_id);
+        let view = timeline(&format!("{a}\n{b}"), "orders", "orders.amount.not_null").unwrap();
+        let runs = view.get("runs").unwrap().as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        for (run, rate) in runs.iter().zip([0.0, 0.5]) {
+            assert_eq!(run.get("status").unwrap().as_str(), Some("pass"));
+            assert_eq!(count(run, "failed"), Some(0));
+            let metrics = run.get("metrics").unwrap();
+            assert_eq!(metrics.get("null_rate").unwrap().as_f64(), Some(rate));
+        }
     }
 
-    pub fn to_text(&self) -> String {
-        let mut output = format!("Rule {:?} in {:?} (append order)\n", self.rule, self.dataset);
-        for (index, run) in self.runs.iter().enumerate() {
-            write!(output, "{}. {:?}  score {:.2}  {}  ", index + 1, run.run_id, run.score, run.verdict).unwrap();
-            match &run.result {
-                None => writeln!(output, "{}", run.state.replace('_', " ")).unwrap(),
-                Some(obs) => writeln!(
-                    output, "{} {}  {} checked  {} failed  {:.2} points deducted",
-                    obs.severity, obs.status, obs.checked, obs.failed, obs.deduction
-                ).unwrap(),
-            }
+    #[test]
+    fn shortfall_schema_and_drift_keep_their_own_denominators() {
+        let config = r#"{"dataset":"orders","min_rows":20,"columns":[
+            {"name":"amount","type":"number","drift":{"baseline":[1,2,3,4,5,6,7,8,9,10]}}
+        ]}"#;
+        let empty = record(config, "amount\n");
+        let doc = json::parse(&empty).unwrap();
+        let rules = doc.get("rule_results").unwrap();
+        let row_count = rules.get("orders.row_count").unwrap();
+        assert_eq!(count(row_count, "checked"), Some(0));
+        assert_eq!(count(row_count, "failed"), Some(20));
+        assert_eq!(count(rules.get("orders.amount.schema").unwrap(), "checked"), Some(1));
+        let drift = rules.get("orders.amount.drift").unwrap();
+        assert_eq!(drift.get("status").unwrap().as_str(), Some("warn"));
+        assert_eq!(count(drift, "failed"), Some(0));
+        assert!(!empty.contains("null_rate"));
+        let full = record(config, "amount\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
+        assert!(full.contains("\"ks\"") && full.contains("\"psi\""));
+        assert!(!full.contains("mean") && !full.contains("std"));
+    }
+
+    #[test]
+    fn inconsistent_details_are_rejected_even_outside_the_query() {
+        let config = r#"{"dataset":"orders","min_rows":2,"columns":[{"name":"id"}]}"#;
+        let good = record(config, "id\n1\n");
+        for bad in [
+            good.replace("\"failed_rules\":[\"orders.row_count\"]", "\"failed_rules\":[]"),
+            good.replace("\"null_rate\":0", "\"null_rate\":1.1"),
+            good.replace("\"null_rate\"", "\"raw_value\""),
+            good.replace("\"checked\":1", "\"checked\":1.5"),
+        ] {
+            assert_ne!(bad, good);
+            assert!(HistoryEntry::from_json_line(&bad).is_none());
+            let error = timeline(&format!("{good}\n\n{bad}"), "orders", "orders.id.schema").unwrap_err();
+            assert_eq!(error, "invalid entry on line 3");
         }
-        output
     }
 }

@@ -4,17 +4,21 @@
 //!   demo                              sample defective orders run
 //!   eval                              planted defect evaluation gates
 //!   validate <config.json>            check a contract on its own
-//!   check <data> <config.json> [--out dir] [--history file [--track-rules]]
-//!   history <file> <dataset> [--rule id [--json|--html]]
+//!   check <data> <config.json> [--out dir] [--history file]
+//!   history <file> <dataset>          score trend from a history file
+//!   history <file> <dataset> --rule <id> [--json|--html]
 //!
 //! Exit codes: 0 pass or warn verdict, 1 fail verdict or failed gate,
 //! 2 usage error, unreadable input, or refused config.
+
+mod timeline_html;
 
 use qualityledger::config::parse_config;
 use qualityledger::eval;
 use qualityledger::history::{trend, HistoryEntry};
 use qualityledger::report::{to_html, to_json, to_markdown, Report};
-use qualityledger::rule_history::{tracked_line, Timeline};
+use qualityledger::rule_history;
+use qualityledger::rules::RuleResult;
 use qualityledger::table::{load, Format};
 use qualityledger::{run_check, trend_for};
 use std::fs::OpenOptions;
@@ -32,7 +36,8 @@ fn main() -> ExitCode {
         Some("history") => history_command(&args[1..]),
         _ => {
             eprintln!("usage: qualityledger <demo|eval|validate|check|history>");
-            eprintln!("  check <data.csv|data.tsv|data.jsonl> <config.json> [--out dir] [--history file [--track-rules]]");
+            eprintln!("  check <data.csv|data.tsv|data.jsonl> <config.json> [--out dir] [--history file]");
+            eprintln!("  history <file> <dataset> [--rule <id> [--json|--html]]");
             ExitCode::from(2)
         }
     }
@@ -149,10 +154,9 @@ fn history_entries(text: &str) -> io::Result<Vec<HistoryEntry>> {
 
 fn append_history(
     path: &str,
-    outcome: &qualityledger::RunOutcome,
-    track_rules: bool,
+    entry: &HistoryEntry,
+    results: &[RuleResult],
 ) -> io::Result<Vec<HistoryEntry>> {
-    let entry = &outcome.history_entry;
     let prior = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -163,7 +167,10 @@ fn append_history(
     if !prior.is_empty() && !prior.ends_with('\n') {
         line.push('\n');
     }
-    let record = if track_rules { tracked_line(outcome) } else { entry.to_json_line() };
+    let record = rule_history::record_line(entry, results);
+    if HistoryEntry::from_json_line(&record).is_none() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid rule results"));
+    }
     line.push_str(&record);
     line.push('\n');
     // Never rewrite old runs, even when the write fails partway through.
@@ -242,24 +249,19 @@ fn check_paths(data: &str, config: &str, history: Option<&str>, out: Option<&str
 
 fn check(args: &[String]) -> ExitCode {
     if args.len() < 2 {
-        eprintln!("usage: qualityledger check <data> <config.json> [--out dir] [--history file [--track-rules]]");
+        eprintln!("usage: qualityledger check <data> <config.json> [--out dir] [--history file]");
         return ExitCode::from(2);
     }
     let data_path = &args[0];
     let config_path = &args[1];
     let mut out_dir: Option<String> = None;
     let mut history_path: Option<String> = None;
-    let mut track_rules = false;
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
             "--out" if i + 1 < args.len() => {
                 out_dir = Some(args[i + 1].clone());
                 i += 2;
-            }
-            "--track-rules" => {
-                track_rules = true;
-                i += 1;
             }
             "--history" if i + 1 < args.len() => {
                 history_path = Some(args[i + 1].clone());
@@ -272,10 +274,6 @@ fn check(args: &[String]) -> ExitCode {
         }
     }
 
-    if track_rules && history_path.is_none() {
-        eprintln!("--track-rules requires --history <file>");
-        return ExitCode::from(2);
-    }
     if let Err(e) = check_paths(data_path, config_path, history_path.as_deref(), out_dir.as_deref()) {
         eprintln!("cannot use output paths: {}", e);
         return ExitCode::from(2);
@@ -306,7 +304,7 @@ fn check(args: &[String]) -> ExitCode {
     // History: read prior entries, append this run, trend over all.
     let mut trend_value = None;
     if let Some(path) = &history_path {
-        match append_history(path, &outcome, track_rules) {
+        match append_history(path, &outcome.history_entry, &outcome.results) {
             Ok(entries) => trend_value = trend_for(&entries, &config),
             Err(e) => {
                 eprintln!("cannot append history {}: {}", path, e);
@@ -380,28 +378,46 @@ fn check(args: &[String]) -> ExitCode {
 }
 
 fn history_command(args: &[String]) -> ExitCode {
-    let rule_mode = matches!(args.len(), 4 | 5) && args[2] == "--rule"
-        && (args.len() == 4 || matches!(args[4].as_str(), "--json" | "--html"));
-    if args.len() != 2 && !rule_mode {
-        eprintln!("usage: qualityledger history <file> <dataset> [--rule id [--json|--html]]");
-        return ExitCode::from(2);
-    }
+    let rule = match args {
+        [_, _] => None,
+        [_, _, flag, id] if flag == "--rule" => Some((id, "text")),
+        [_, _, flag, id, output] if flag == "--rule" && matches!(output.as_str(), "--json" | "--html") => {
+            Some((id, output.as_str()))
+        }
+        _ => {
+            eprintln!("usage: qualityledger history <file> <dataset> [--rule <id> [--json|--html]]");
+            return ExitCode::from(2);
+        }
+    };
     let text = match read_file(&args[0]) {
         Ok(text) => text,
         Err(code) => return code,
     };
-    if rule_mode {
-        let timeline = match Timeline::read(&text, &args[1], &args[3]) {
-            Ok(value) => value,
-            Err(message) => {
-                eprintln!("{}", message);
+    if let Some((id, output)) = rule {
+        let report = match rule_history::timeline(&text, &args[1], id) {
+            Ok(report) => report,
+            Err(e) => {
+                eprintln!("cannot read history {}: {}", args[0], e);
                 return ExitCode::from(2);
             }
         };
-        match args.get(4).map(String::as_str) {
-            Some("--json") => print!("{}", timeline.to_json().to_pretty()),
-            Some("--html") => print!("{}", qualityledger::timeline_html::render(&timeline)),
-            _ => print!("{}", timeline.to_text()),
+        if output == "--html" {
+            print!("{}", timeline_html::render(&report));
+        } else if output == "--json" {
+            print!("{}", report.to_pretty());
+        } else {
+            println!("{id} (ledger order)");
+            for run in report.get("runs").unwrap().as_array().unwrap() {
+                let field = |key| run.get(key).unwrap().cell_text();
+                let counts = match run.get("checked").unwrap().as_f64() {
+                    Some(n) => format!("checked {n}, failed {}", field("failed")),
+                    None => "counts unavailable".to_string(),
+                };
+                println!(
+                    "{} {} {:14} {} {}",
+                    field("run_id"), field("reference_time"), field("status"), counts, field("metrics")
+                );
+            }
         }
         return ExitCode::SUCCESS;
     }

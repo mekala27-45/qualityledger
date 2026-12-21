@@ -76,7 +76,7 @@ impl HistoryEntry {
     }
 
     pub fn from_json_line(line: &str) -> Option<HistoryEntry> {
-        crate::rule_history::Record::parse(line).map(|record| record.entry)
+        crate::rule_history::read_record(line).map(|(summary, _)| summary)
     }
 
     pub(crate) fn from_value(value: &Value) -> Option<HistoryEntry> {

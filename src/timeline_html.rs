@@ -1,7 +1,6 @@
 //! A self-contained ledger of one rule in history-file order.
 
-use crate::json::html_escape;
-use crate::rule_history::Timeline;
+use qualityledger::json::{html_escape, Value};
 use std::fmt::Write;
 
 const STYLE: &str = r#"
@@ -26,6 +25,7 @@ li>*{min-width:0}
 span,footer{font-size:.875rem}
 h2{font:600 1rem/1.5 ui-monospace,monospace;margin:0}
 strong{font-size:1.125rem}
+.pass{color:#275745;--fill:#397460}
 .warn{color:#794600;--fill:#c67a00}
 .fail{color:#922238;--fill:#922238}
 .gap{color:#5e594f;font-style:italic}
@@ -42,18 +42,54 @@ footer{max-width:78ch}
 @media(max-width:28rem){
   main{width:90%}
   li{grid-template-columns:1.7rem 1fr;gap:.65rem}
-  .points{grid-column:2}
+  .metrics{grid-column:2}
 }
 @media print{body{background:white}main{width:100%;margin:0}.track{print-color-adjust:exact}}
 "#;
 
-pub fn render(timeline: &Timeline) -> String {
-    let rule = html_escape(&timeline.rule);
-    let dataset = html_escape(&timeline.dataset);
-    let runs = timeline.runs.len();
-    let results = timeline.runs.iter().filter_map(|run| run.result.as_ref());
-    let evaluated = results.clone().count();
-    let peak = results.map(|r| r.deduction).fold(0.0, f64::max);
+// Only the validated output of rule_history::timeline reaches this renderer.
+fn field(value: &Value, key: &str) -> String {
+    html_escape(&value.get(key).unwrap().cell_text())
+}
+
+fn metrics(out: &mut String, values: &Value) {
+    let items = values.as_object().unwrap();
+    if items.is_empty() {
+        out.push_str(r#"<span>No additional metrics</span>"#);
+    }
+    for (name, value) in items {
+        // Counts include only failures outside the allowance. Plot the
+        // observed rate, which can be positive even on a passing batch.
+        if name == "null_rate" {
+            let percent = 100.0 * value.as_f64().unwrap();
+            write!(
+                out,
+                r#"<div class="label">Null rate</div><strong>{percent:.2}%</strong>
+<div class="track" aria-hidden="true"><i style="width:{percent:.4}%"></i></div>"#
+            ).unwrap();
+        } else {
+            let label = match name.as_str() {
+                "newest_age_hours" => "Newest age (hours)",
+                "future_rows" => "Future rows",
+                "psi" => "PSI",
+                "ks" => "KS",
+                _ => "Value",
+            };
+            write!(
+                out,
+                r#"<div class="label">{label}</div><strong>{}</strong>"#,
+                html_escape(&value.cell_text())
+            ).unwrap();
+        }
+    }
+}
+
+pub(super) fn render(report: &Value) -> String {
+    let rule = field(report, "rule");
+    let dataset = field(report, "dataset");
+    let runs = report.get("runs").unwrap().as_array().unwrap();
+    let total = runs.len();
+    let counted = runs.iter().filter(|r| r.get("checked") != Some(&Value::Null)).count();
     let mut out = format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -63,116 +99,62 @@ pub fn render(timeline: &Timeline) -> String {
 <header><b>QualityLedger</b><small>Rule history</small></header>
 <p class="dataset"><small>Dataset</small> &nbsp; <bdi>{dataset}</bdi></p>
 <h1><bdi>{rule}</bdi></h1>
-<div class="summary"><b>Evaluated in {evaluated} of {runs} runs</b>
-<span>Append order · Earliest entry first</span></div>"#
+<div class="summary"><b>Counts available for {counted} of {total} runs</b>
+<span>Append order · First entry at the top</span></div>"#
     );
-    if runs == 0 {
-        out.push_str("<p>No runs recorded for this dataset.</p></main></body></html>\n");
-        return out;
-    }
     out.push_str(r#"<ol role="list" aria-label="Runs in append order">"#);
-    for (index, run) in timeline.runs.iter().enumerate() {
-        let time = if run.reference_time.is_empty() {
-            "No reference time".to_owned()
-        } else {
-            html_escape(&run.reference_time)
-        };
+    for (index, run) in runs.iter().enumerate() {
+        let mut time = field(run, "reference_time");
+        if time.is_empty() {
+            time = "No reference time".into();
+        }
         write!(
             out,
             r#"<li><div class="no">{:02}</div><h2><bdi>{}</bdi><span>{time}</span></h2>"#,
             index + 1,
-            html_escape(&run.run_id)
-        )
-        .unwrap();
-        if let Some(result) = &run.result {
-            let width = if peak > 0.0 {
-                100.0 * (result.deduction / peak)
-            } else {
-                0.0
-            };
-            let status = html_escape(&result.status);
-            write!(
-                out,
-                r#"<div class="rule {status}"><small>Rule · {}</small><br><strong>{status}</strong>
-<span>{} checked · {} failed</span></div>
-<div class="points {status}"><div class="label">Points deducted</div><strong>{:.2}</strong>
-<div class="track" aria-hidden="true"><i style="width:{width:.3}%"></i></div></div>"#,
-                html_escape(&result.severity),
-                result.checked,
-                result.failed,
-                result.deduction
-            )
-            .unwrap();
-        } else {
-            let label = match run.state {
-                "not_recorded" => "Not recorded",
-                "not_evaluated" => "Not evaluated",
-                _ => "Unavailable",
+            field(run, "run_id")
+        ).unwrap();
+        let status = field(run, "status");
+        if run.get("checked") == Some(&Value::Null) {
+            let (class, label) = match status.as_str() {
+                "fail" => ("fail", "Fail · counts unavailable"),
+                "not_evaluated" => ("gap", "Not evaluated"),
+                _ => ("gap", "Not recorded"),
             };
             write!(
                 out,
-                r#"<div class="rule gap"><small>Rule</small><br><strong>{label}</strong></div>
-<div class="points gap"><div class="label">Points deducted</div>Unknown
+                r#"<div class="rule {class}"><small>Rule</small><br><strong>{label}</strong></div>
+<div class="metrics gap"><span>Measurement unavailable</span>
 <div class="track" aria-hidden="true"></div></div>"#
-            )
-            .unwrap();
+            ).unwrap();
+        } else {
+            write!(
+                out,
+                r#"<div class="rule {status}"><small>Rule</small><br><strong>{status}</strong>
+<span>{} checked · {} failed</span></div>
+<div class="metrics {status}">"#,
+                field(run, "checked"),
+                field(run, "failed")
+            ).unwrap();
+            metrics(&mut out, run.get("metrics").unwrap());
+            out.push_str("</div>");
         }
         write!(
             out,
             r#"<div class="score"><div class="label">Dataset score</div>
 <strong>{:.2}</strong> · {}</div></li>"#,
-            run.score,
-            html_escape(&run.verdict)
-        )
-        .unwrap();
+            run.get("score").unwrap().as_f64().unwrap(),
+            field(run, "verdict")
+        ).unwrap();
     }
     out.push_str("</ol><footer>");
-    if peak > 0.0 {
-        write!(out, "<p>Bars compare deductions on a scale from 0 to {peak:.2} points.</p>").unwrap();
+    if rule.ends_with(".not_null") {
+        out.push_str("<p>Bars show the measured null rate from 0% to 100%. Values within the allowance do not count as failures.</p>");
     }
     out.push_str(
-        "<p>Hatching marks missing evidence. Not recorded means the run lacks rule history. \
-         Not evaluated means the run has rule history but no result for this rule. \
-         Neither counts as a pass.</p></footer></main></body></html>\n",
+        "<p>Hatching marks missing measurements. An older summary can confirm a failure \
+         without storing counts. Not recorded means the summary has no result for this rule. \
+         Not evaluated means the batch has rule details but this check did not run.</p></footer></main></body></html>\n",
     );
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::rule_history::{Observation, Run};
-
-    #[test]
-    fn gaps_stay_in_order_and_do_not_count_as_passes() {
-        let mut runs = Vec::new();
-        for state in ["not_recorded", "evaluated", "not_evaluated"] {
-            runs.push(Run {
-                run_id: "<script>".into(),
-                reference_time: String::new(),
-                score: 100.0,
-                verdict: "pass".into(),
-                state,
-                result: (state == "evaluated").then_some(Observation {
-                    severity: "minor".into(),
-                    status: "pass".into(),
-                    checked: 1,
-                    failed: 0,
-                    deduction: 0.0,
-                }),
-            });
-        }
-        let page = render(&Timeline {
-            dataset: "orders & returns".into(),
-            rule: "count".into(),
-            runs,
-        });
-        assert!(page.contains("Evaluated in 1 of 3 runs"));
-        assert!(page.contains("orders &amp; returns") && page.contains("&lt;script&gt;"));
-        assert!(!page.contains("<script>") && !page.contains("NaN"));
-        let checked = page.find("1 checked").unwrap();
-        assert!(page.find("Not recorded").unwrap() < checked);
-        assert!(page.find("Not evaluated").unwrap() > checked);
-        assert_eq!(page.matches("Unknown").count(), 2);
-    }
 }

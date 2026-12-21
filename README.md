@@ -68,9 +68,9 @@ repeated values across runs.
 
 ## History
 
-With `--history`, each run appends one JSON line: run identifier,
-dataset, reference time, rows, score, verdict, failed rules, and
-quarantined row count. The trend view reports run count, mean, range,
+With `--history`, each run appends one JSON line with the run identifier,
+dataset, reference time, rows, score, verdict, failed rules, quarantined
+row count and an aggregate for each check. The trend view reports run count, mean, range,
 change from the previous run, and flags a regression when the score
 drops by 5 points or more. History uses scores rounded to hundredths
 in memory and on disk. A drop from 68.02 to 63.02 counts as a regression,
@@ -79,36 +79,49 @@ unrounded score. The CLI checks existing entries before
 appending. If a read or parse fails, it exits with code 2 and leaves
 the previous bytes intact.
 
-### Follow one rule across runs
+### Follow a single rule
 
-[Open the seven-run example](https://mekala27-45.github.io/qualityledger/rule-history.html).
-In the fourth synthetic batch, 25 of 100 orders have no amount. The
-dataset still scores 91.90. In the fifth, the entire column is missing,
-so the schema check fails and the null check cannot run.
+A batch can still score 100 when the fraction of missing discounts
+climbs from 2% to 12%. Both rates are below the sample contract's 15%
+warning threshold. Use the rule ID from a report to see each observation
+in file order, including repeated runs.
+
+```bash
+cargo run -- history history.jsonl orders --rule orders.discount.not_null
+cargo run -- history history.jsonl orders --rule orders.amount.drift --json
+```
+
+Each entry in `rule_results` stores the status, checked and failed counts,
+and selected measurements when available. These include null rate, the age
+in hours of the newest valid timestamp, future row count, PSI and KS.
+Cell values, row numbers and previews stay out of history. A row count
+failure measures the shortfall. A drift check can warn with zero failures
+when fewer than ten numeric observations are available.
+
+The JSON view returns `dataset`, `rule` and a `runs` array. Each run includes
+its ID, reference time, dataset score and verdict, rule status, counts
+and metrics. Older entries still
+show a failure if they list the rule in `failed_rules`. Otherwise they
+show `unrecorded`. A newer entry that skipped a check shows
+`not_evaluated`. Unavailable counts are JSON null. A rule with no recorded
+observations exits with code 2. Compare thresholds separately if the
+contract changed between runs.
+
+### Inspect a rule offline
+
+[Open the sample report](https://mekala27-45.github.io/qualityledger/rule-history.html)
+or generate it locally. The HTML needs no scripts or network access.
 
 ```sh
-cargo run -- history examples/rule-history.jsonl orders --rule orders.amount.not_null
-cargo run -- history examples/rule-history.jsonl orders --rule orders.amount.not_null --json
 cargo run -- history examples/rule-history.jsonl orders --rule orders.amount.not_null --html > rule.html
 ```
 
-For your own batches, add `--track-rules` to a check with `--history`.
-For example, `cargo run -- check batch.csv contract.json --history runs.jsonl --track-rules`.
-Use an exact rule ID from the report. The plain text, JSON and offline
-HTML views retain append order, including repeated run IDs. A lookup
-without a single observed result exits with code 2.
-
-- `evaluated` includes status, severity, checked and failed counts, and
-  the rule's point deduction. For `row_count`, failed means the shortfall.
-- `not_recorded` means the entry has no rule details.
-- `not_evaluated` means the entry has details but this rule is absent.
-  The contract may have changed or a prerequisite may have failed.
-
-Both gaps have a null result in JSON. Compare thresholds and severity
-before interpreting changes across contracts. The optional `rule_results`
-field contains aggregates and rule IDs, which reveal column names.
-It excludes cell values, messages, row numbers and quarantine previews.
-Omit the flag to keep the original ledger format.
+These seven synthetic batches include an older summary, a warning,
+two failed null checks, a missing column and a recovery. In batch four,
+25 of 100 orders lack an amount even though the dataset scores 91.90.
+In batch five the column itself is missing, so the null check never
+runs. The report leaves that measurement blank. An older summary can
+still prove a failure even when it lacks the counts.
 
 ## Usage
 
@@ -164,8 +177,8 @@ are implemented in tree so builds are reproducible offline.
 - `src/score.rs` severity weighted score, grade, and verdict
 - `src/quarantine.rs` redacted failing rows
 - `src/history.rs` append only score ledger and trend
-- `src/rule_history.rs` optional rule aggregates and exact rule lookup
-- `src/timeline_html.rs` offline HTML view for a single rule
+- `src/rule_history.rs` aggregate measurements and rule timelines
+- `src/timeline_html.rs` standalone report for a single rule across runs
 - `src/report.rs` Markdown, HTML, and JSON export
 - `src/eval.rs` planted defect evaluation with exact expectations
 - `src/pattern.rs`, `src/json.rs`, `src/datetime.rs`, `src/hash.rs`
