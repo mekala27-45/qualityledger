@@ -169,6 +169,13 @@ pub fn to_html(report: &Report) -> String {
         ));
     }
     out.push_str("</table>\n");
+    if !report.card.deductions.is_empty() {
+        out.push_str("<h2>Score deductions</h2>\n<ul>\n");
+        for (rule, points) in &report.card.deductions {
+            out.push_str(&format!("<li>{}: -{:.1}</li>\n", html_escape(rule), points));
+        }
+        out.push_str("</ul>\n");
+    }
     if !report.quarantine.is_empty() {
         out.push_str("<h2>Quarantine (first 20 rows)</h2>\n<table>\n<tr><th>Row</th><th>Rules</th><th>Cells</th></tr>\n");
         for entry in report.quarantine.iter().take(20) {

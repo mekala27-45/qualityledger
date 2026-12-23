@@ -123,3 +123,79 @@ fn drift_exports_distinguish_tiny_spreads_from_zero() {
         assert_eq!(metrics.get("current_std").unwrap().as_f64(), Some(1e-200));
     }
 }
+
+#[test]
+fn recovering_from_an_empty_batch_does_not_lower_the_score() {
+    let config = parse_config(
+        r#"{"dataset":"t","min_rows":5,"columns":[{"name":"id","type":"integer"}]}"#,
+    )
+    .unwrap();
+    let mut entries = Vec::new();
+    for (rows, rate) in [1.0, 1.0, 1.0, 2.0 / 3.0, 0.25, 0.0, 0.0].into_iter().enumerate() {
+        let csv = format!("id\n{}", "1\n".repeat(rows));
+        let table = load("t", Format::Csv, &csv).unwrap();
+        let outcome = run_check(&table, &config);
+        let rule = outcome.results.iter().find(|r| r.kind == "row_count").unwrap();
+        assert_eq!(rule.checked, rows);
+        assert_eq!(rule.failed, 5_usize.saturating_sub(rows));
+        assert_eq!(rule.failure_rate(), rate);
+        assert!(outcome.quarantine.is_empty());
+        if rows < 5 {
+            assert_eq!(outcome.card.verdict, Verdict::Fail);
+        } else {
+            assert_eq!(outcome.card.verdict, Verdict::Pass);
+            assert_eq!(outcome.card.score, 100.0);
+        }
+        if rows <= 2 {
+            assert_eq!(outcome.card.score, 75.0);
+        }
+        entries.push(outcome.history_entry);
+        let history = trend(&entries, "t").unwrap();
+        assert!(history.delta.unwrap_or(0.0) >= 0.0);
+        assert!(!history.regression);
+    }
+}
+
+#[test]
+fn empty_batch_reports_show_only_required_shortfalls() {
+    let mut config = parse_config(
+        r#"{"dataset":"t<&>","columns":[{"name":"id","type":"integer"}]}"#,
+    )
+    .unwrap();
+    let table = load("t<&>", Format::Csv, "id\n").unwrap();
+    for minimum in [0, 5] {
+        config.min_rows = minimum;
+        let outcome = run_check(&table, &config);
+        let report = Report {
+            table: &table,
+            config: &config,
+            results: &outcome.results,
+            card: &outcome.card,
+            quarantine: &outcome.quarantine,
+            trend: None,
+        };
+        let json = to_json(&report);
+        let rules = json.get("rules").unwrap().as_array().unwrap();
+        let row_count = rules.iter()
+            .find(|r| r.get("kind").and_then(|v| v.as_str()) == Some("row_count"))
+            .unwrap();
+        let rate = row_count.get("failure_rate").unwrap().as_f64();
+        let deductions = json.get("deductions").unwrap().as_array().unwrap();
+        let html = to_html(&report);
+        let markdown = to_markdown(&report);
+        if minimum == 0 {
+            assert_eq!(rate, Some(0.0));
+            assert_eq!(outcome.card.score, 100.0);
+            assert!(deductions.is_empty());
+            assert!(!html.contains("Score deductions"));
+            assert!(!markdown.contains("Score deductions"));
+        } else {
+            assert_eq!(rate, Some(1.0));
+            assert_eq!(deductions.len(), 1);
+            assert_eq!(deductions[0].get("points").unwrap().as_f64(), Some(25.0));
+            assert!(html.contains("<li>t&lt;&amp;&gt;.row_count: -25.0</li>"));
+            assert!(!html.contains("t<&>"));
+            assert!(markdown.contains("t<&>.row_count: -25.0"));
+        }
+    }
+}
