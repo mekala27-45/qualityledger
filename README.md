@@ -34,8 +34,11 @@ Each column in the contract can declare any combination of:
 - Referential: every value must resolve against a reference key set.
 - Freshness: newest timestamp age against a reference time, plus
   future dated rows flagged as defects.
-- Drift: population stability index and two sample Kolmogorov Smirnov
-  statistic against a baseline sample, with warn and fail lines.
+- Drift compares a batch with its baseline using the population stability
+  index (PSI) and the two-sample Kolmogorov-Smirnov statistic (KS).
+  Thresholds are inclusive. By default, a KS gap of exactly 0.10 triggers
+  a warning and a gap of 0.20 fails the rule. The checker counts tied
+  values together and divides once after finding the largest gap.
 
 Table level checks cover minimum row count. Input formats are CSV,
 TSV, and JSON lines. CSV and TSV accept LF, CRLF and CR record endings.
