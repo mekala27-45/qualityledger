@@ -93,3 +93,50 @@ fn history_distinguishes_five_points_from_one_hundredth_less() {
         assert_eq!(output.contains("regression flagged"), expected, "{output}");
     }
 }
+
+#[test]
+fn row_minimum_keeps_the_shortfall_exact_and_refuses_oversized_contracts() {
+    let dir = Scratch::new("row-limit");
+    let limit = 9_007_199_254_740_991_u64.min(usize::MAX as u64);
+    let config = dir.0.join("rules.json");
+    let history = dir.0.join("runs.jsonl");
+    let set_minimum = |n: &str| {
+        let text = format!(r#"{{"dataset":"orders","min_rows":{n},"columns":[{{"name":"id"}}]}}"#);
+        fs::write(&config, text).unwrap();
+    };
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_qualityledger"))
+            .current_dir(&dir.0)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let check = ["check", "orders.csv", "rules.json", "--history", "runs.jsonl"];
+    let validate = ["validate", "rules.json"];
+    fs::write(dir.0.join("orders.csv"), "id\n1\n").unwrap();
+
+    for n in ["0", "1e2"] {
+        set_minimum(n);
+        dir.run(&validate);
+    }
+    set_minimum(&limit.to_string());
+    dir.run(&validate);
+    // A legitimate row shortfall fails the check but still records the run.
+    assert_eq!(run(&check).status.code(), Some(1));
+    let saved = fs::read_to_string(&history).unwrap();
+    assert_eq!(parse_history(&saved).len(), 1);
+    let entry = json::parse(saved.trim()).unwrap();
+    let row = entry.get("rule_results").unwrap().get("orders.row_count").unwrap();
+    assert_eq!(row.get("failed").unwrap().as_f64(), Some((limit - 1) as f64));
+
+    let above = (limit + 1).to_string();
+    for n in [above.as_str(), "9007199254740993", "1e40", "-1", "1.5"] {
+        set_minimum(n);
+        for args in [&validate[..], &check[..]] {
+            let out = run(args);
+            assert_eq!(out.status.code(), Some(2), "accepted min_rows {n}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("min_rows"));
+        }
+        assert_eq!(fs::read_to_string(&history).unwrap(), saved);
+    }
+}

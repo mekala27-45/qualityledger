@@ -168,6 +168,11 @@ separate quarantine JSON file.
 }
 ```
 
+The `min_rows` setting defaults to 1. Use a nonnegative whole number up to
+9,007,199,254,740,991 on 64-bit systems or 4,294,967,295 on 32-bit systems.
+These bounds keep both the minimum and any row shortfall exact in JSON
+history. Both `validate` and `check` reject larger limits.
+
 The full working example with a drift baseline and reference keys is
 in `examples/rules.json`, with sample data in `examples/orders.csv`
 and `examples/orders.jsonl`. The example data carries five planted
