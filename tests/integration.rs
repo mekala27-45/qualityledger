@@ -83,3 +83,43 @@ fn warn_band_between_pass_and_fail() {
     assert!(outcome.card.score > 95.0 && outcome.card.score < 96.0);
     assert_eq!(outcome.card.verdict, Verdict::Warn);
 }
+
+#[test]
+fn drift_exports_distinguish_tiny_spreads_from_zero() {
+    let config = parse_config(
+        r#"{"columns":[{"name":"amount","type":"number","drift":{
+            "baseline":[1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308,1e308]
+        }}]}"#,
+    )
+    .unwrap();
+    let csv = format!("amount\n{}", "1e-200\n-1e-200\n".repeat(5));
+    let table = load("sample", Format::Csv, &csv).unwrap();
+    let outcome = run_check(&table, &config);
+    let report = Report {
+        table: &table,
+        config: &config,
+        results: &outcome.results,
+        card: &outcome.card,
+        quarantine: &outcome.quarantine,
+        trend: None,
+    };
+    let markdown = to_markdown(&report);
+    assert!(markdown.contains("baseline_mean 1e308"));
+    assert!(markdown.contains("current_std 1e-200"));
+    assert!(markdown.contains("current_mean 0.0000"));
+
+    let json = to_json(&report);
+    for text in [json.to_compact(), json.to_pretty()] {
+        let parsed = qualityledger::json::parse(&text).unwrap();
+        let rules = parsed.get("rules").unwrap().as_array().unwrap();
+        let drift = rules
+            .iter()
+            .find(|rule| rule.get("kind").and_then(|kind| kind.as_str()) == Some("drift"))
+            .unwrap();
+        let metrics = drift.get("metrics").unwrap();
+        assert_eq!(metrics.get("baseline_mean").unwrap().as_f64(), Some(1e308));
+        assert_eq!(metrics.get("baseline_std").unwrap().as_f64(), Some(0.0));
+        assert_eq!(metrics.get("current_mean").unwrap().as_f64(), Some(0.0));
+        assert_eq!(metrics.get("current_std").unwrap().as_f64(), Some(1e-200));
+    }
+}

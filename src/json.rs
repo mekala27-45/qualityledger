@@ -150,7 +150,10 @@ fn indent(out: &mut String, depth: usize) {
 }
 
 pub fn format_number(n: f64) -> String {
-    if n == n.trunc() && n.abs() < 1e15 {
+    if n != 0.0 && n.abs() < 1e-6 {
+        // Six decimal places can erase a small, nonzero measurement.
+        format!("{n:e}")
+    } else if n == n.trunc() && n.abs() < 1e15 {
         format!("{}", n as i64)
     } else {
         let mut s = format!("{:.6}", n);
@@ -444,6 +447,21 @@ mod tests {
         let value = parse(text).unwrap();
         assert_eq!(value.to_compact(), text);
         assert_eq!(parse(&value.to_pretty()).unwrap(), value);
+    }
+
+    #[test]
+    fn tiny_nonzero_numbers_survive_both_json_formats() {
+        for magnitude in [f64::from_bits(1), 1e-200, 4.9e-7, 9.999999e-7, 1e-6] {
+            for n in [magnitude, -magnitude] {
+                let number = Value::Number(n);
+                assert_eq!(parse(&number.to_compact()).unwrap(), number);
+                assert_eq!(parse(&number.to_pretty()).unwrap(), number);
+            }
+        }
+        assert_eq!(format_number(0.0), "0");
+        assert_eq!(format_number(-0.0), "0");
+        assert_eq!(format_number(1e-6), "0.000001");
+        assert_eq!(format_number(1.25), "1.25");
     }
 
     #[test]

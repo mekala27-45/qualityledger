@@ -40,6 +40,12 @@ Each column in the contract can declare any combination of:
   a warning and a gap of 0.20 fails the rule. The checker counts tied
   values together and divides once after finding the largest gap.
 
+JSON uses scientific notation for nonzero numbers with magnitude below
+0.000001. Markdown uses it for metrics below 0.0001 in magnitude or at
+least 1e15 in magnitude. For example, a drift report with a mean of zero
+and a population standard deviation of 1e-200 shows `current_mean 0.0000`
+and `current_std 1e-200` in Markdown.
+
 Table level checks cover minimum row count. Input formats are CSV,
 TSV, and JSON lines. CSV and TSV accept LF, CRLF and CR record endings.
 Inside a quoted field, line endings are preserved and two double quotes

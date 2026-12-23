@@ -82,7 +82,13 @@ pub fn to_markdown(report: &Report) -> String {
             let metrics: Vec<String> = result
                 .metrics
                 .iter()
-                .map(|(name, value)| format!("{} {:.4}", name, value))
+                .map(|(name, value)| {
+                    if *value != 0.0 && (value.abs() < 1e-4 || value.abs() >= 1e15) {
+                        format!("{name} {value:e}")
+                    } else {
+                        format!("{name} {value:.4}")
+                    }
+                })
                 .collect();
             out.push_str(&format!("| | | | | | {} |\n", metrics.join(", ")));
         }
