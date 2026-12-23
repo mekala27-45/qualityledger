@@ -206,7 +206,7 @@ fn load_json_lines(name: &str, text: &str) -> Result<Table, String> {
         if line.is_empty() {
             continue;
         }
-        let value = json::parse(line)
+        let value = json::parse_row(line)
             .map_err(|e| format!("line {} is not valid JSON: {}", offset + 1, e))?;
         let fields = value
             .as_object()

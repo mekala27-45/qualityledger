@@ -183,10 +183,27 @@ fn write_escaped(out: &mut String, text: &str) {
 }
 
 pub fn parse(text: &str) -> Result<Value, String> {
+    parse_document(text, Context::Json)
+}
+
+/// Only direct fields of a JSON Lines row become table cells. Nested
+/// objects and arrays still use the normal JSON representation.
+pub(crate) fn parse_row(text: &str) -> Result<Value, String> {
+    parse_document(text, Context::Row)
+}
+
+#[derive(Clone, Copy)]
+enum Context {
+    Json,
+    Row,
+    Cell,
+}
+
+fn parse_document(text: &str, context: Context) -> Result<Value, String> {
     let bytes: Vec<char> = text.chars().collect();
     let mut parser = Parser { chars: &bytes, pos: 0 };
     parser.skip_ws();
-    let value = parser.value()?;
+    let value = parser.value(context)?;
     parser.skip_ws();
     if parser.pos != bytes.len() {
         return Err(format!("trailing characters at offset {}", parser.pos));
@@ -226,15 +243,18 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn value(&mut self) -> Result<Value, String> {
+    fn value(&mut self, context: Context) -> Result<Value, String> {
         match self.peek() {
-            Some('{') => self.object(),
+            Some('{') => self.object(match context {
+                Context::Row => Context::Cell,
+                _ => Context::Json,
+            }),
             Some('[') => self.array(),
             Some('"') => Ok(Value::Text(self.string()?)),
             Some('t') => self.keyword("true", Value::Bool(true)),
             Some('f') => self.keyword("false", Value::Bool(false)),
             Some('n') => self.keyword("null", Value::Null),
-            Some(c) if c == '-' || c.is_ascii_digit() => self.number(),
+            Some(c) if c == '-' || c.is_ascii_digit() => self.number(context),
             other => Err(format!("unexpected {:?} at offset {}", other, self.pos)),
         }
     }
@@ -259,7 +279,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn number(&mut self) -> Result<Value, String> {
+    fn number(&mut self, context: Context) -> Result<Value, String> {
         let start = self.pos;
         if self.peek() == Some('-') {
             self.pos += 1;
@@ -272,6 +292,7 @@ impl<'a> Parser<'a> {
         } else {
             self.digits()?;
         }
+        let integer_end = self.pos;
         if self.peek() == Some('.') {
             self.pos += 1;
             self.digits()?;
@@ -285,6 +306,11 @@ impl<'a> Parser<'a> {
         }
         let text: String = self.chars[start..self.pos].iter().collect();
         match text.parse::<f64>() {
+            // Keep the same syntax and finite-number checks for all inputs.
+            // A rounded f64 cannot distinguish adjacent large integer keys.
+            Ok(n) if n.is_finite() && self.pos == integer_end && matches!(context, Context::Cell) => {
+                Ok(Value::Text(text))
+            }
             Ok(n) if n.is_finite() => Ok(Value::Number(n)),
             _ => Err(format!("invalid number at offset {}", start)),
         }
@@ -352,7 +378,7 @@ impl<'a> Parser<'a> {
         }
         loop {
             self.skip_ws();
-            items.push(self.value()?);
+            items.push(self.value(Context::Json)?);
             self.skip_ws();
             match self.bump() {
                 Some(',') => continue,
@@ -362,7 +388,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn object(&mut self) -> Result<Value, String> {
+    fn object(&mut self, fields_context: Context) -> Result<Value, String> {
         self.expect('{')?;
         let mut fields = Vec::new();
         let mut keys = std::collections::HashSet::new();
@@ -380,7 +406,7 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             self.expect(':')?;
             self.skip_ws();
-            let value = self.value()?;
+            let value = self.value(fields_context)?;
             fields.push((key, value));
             self.skip_ws();
             match self.bump() {
