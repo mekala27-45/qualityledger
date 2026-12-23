@@ -6,21 +6,58 @@
 //! between the two empirical distribution curves. Both are reported on
 //! every drift rule so a verdict can be audited back to a number.
 
+// Normalize before adding or squaring. For finite observations both
+// the absolute mean and population deviation are bounded by max |x|.
+fn magnitude(values: &[f64]) -> f64 {
+    values.iter().fold(0.0_f64, |scale, x| scale.max(x.abs()))
+}
+
 pub fn mean(values: &[f64]) -> f64 {
-    if values.is_empty() {
+    let scale = magnitude(values);
+    if scale == 0.0 {
         return 0.0;
     }
-    values.iter().sum::<f64>() / values.len() as f64
+    // Retain the low-order terms when opposite signs nearly cancel.
+    let (mut sum, mut correction) = (0.0_f64, 0.0_f64);
+    for &value in values {
+        let x = value / scale;
+        let next = sum + x;
+        correction += if sum.abs() >= x.abs() {
+            (sum - next) + x
+        } else {
+            (x - next) + sum
+        };
+        sum = next;
+    }
+    ((sum + correction) / values.len() as f64).clamp(-1.0, 1.0) * scale
 }
 
 pub fn std_dev(values: &[f64]) -> f64 {
     if values.len() < 2 {
         return 0.0;
     }
+    let scale = magnitude(values);
+    if scale == 0.0 {
+        return 0.0;
+    }
     let center = mean(values);
-    let variance =
-        values.iter().map(|v| (v - center) * (v - center)).sum::<f64>() / values.len() as f64;
-    variance.sqrt()
+    let (mut sum, mut squares) = (0.0, 0.0);
+    for &value in values {
+        // Subtract nearby values before scaling to preserve small gaps.
+        // For opposite signs even the subtraction can overflow.
+        let delta = value - center;
+        let d = if delta.is_finite() {
+            delta / scale
+        } else {
+            value / scale - center / scale
+        };
+        sum += d;
+        squares += d * d;
+    }
+    // Correct for rounding of the center, then enforce the population bound.
+    let n = values.len() as f64;
+    let variance = squares / n - (sum / n).powi(2);
+    variance.clamp(0.0, 1.0).sqrt() * scale
 }
 
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -113,6 +150,30 @@ mod tests {
 
     fn sample(offset: f64) -> Vec<f64> {
         (0..200).map(|i| offset + (i % 50) as f64).collect()
+    }
+
+    #[test]
+    fn moments_stay_finite_for_large_and_small_samples() {
+        for size in [1e-200, 1e200, f64::MAX] {
+            assert_eq!(mean(&[size; 10]), size);
+            assert_eq!(std_dev(&[size; 10]), 0.0);
+            assert_eq!(mean(&[-size, size]), 0.0);
+            assert_eq!(std_dev(&[-size, size]), size);
+        }
+        assert_eq!(mean(&[]), 0.0);
+        assert_eq!(std_dev(&[0.0, 0.0]), 0.0);
+        assert_eq!(std_dev(&[2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]), 2.0);
+    }
+
+    #[test]
+    fn moments_handle_overflowing_differences_and_cancellation() {
+        let m = f64::MAX;
+        let skewed = [-m, m, m, m];
+        assert_eq!(mean(&skewed), m / 2.0);
+        assert!((std_dev(&skewed) / m - 0.75_f64.sqrt()).abs() < 1e-15);
+        let nearby = f64::from_bits(m.to_bits() - 1);
+        assert!((std_dev(&[m, nearby]) / (m - nearby) - 0.5).abs() < 1e-15);
+        assert!((mean(&[1e20, 3.0, -1e20]) - 1.0).abs() < 1e-15);
     }
 
     #[test]

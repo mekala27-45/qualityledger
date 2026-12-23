@@ -323,6 +323,35 @@ mod tests {
     use crate::table::{load, Format};
 
     #[test]
+    fn finite_drift_samples_produce_parseable_json() {
+        let csv = format!("x\n{}", "1e308\n".repeat(10));
+        let table = load("t", Format::Csv, &csv).unwrap();
+        let config = parse_config(
+            r#"{"dataset":"t","columns":[{"name":"x","type":"number","drift":{
+                "baseline":[1e200,-1e200,1e200,-1e200,1e200,-1e200,1e200,-1e200,1e200,-1e200]
+            }}]}"#,
+        )
+        .unwrap();
+        let results = run_rules(&table, &config);
+        let drift = results.iter().find(|r| r.kind == "drift").unwrap();
+        assert!(drift.metrics.contains(&("baseline_std".to_string(), 1e200)));
+        assert!(drift.metrics.contains(&("current_mean".to_string(), 1e308)));
+        assert!(drift.metrics.contains(&("current_std".to_string(), 0.0)));
+
+        let report = Report {
+            table: &table,
+            config: &config,
+            results: &results,
+            card: &score(&results, &config),
+            quarantine: &build_quarantine(&table, &results),
+            trend: None,
+        };
+        let json = to_json(&report);
+        crate::json::parse(&json.to_pretty()).unwrap();
+        crate::json::parse(&json.to_compact()).unwrap();
+    }
+
+    #[test]
     fn html_escapes_and_json_round_trips() {
         let table = load("t", Format::Csv, "id,note\n1,<script>alert(1)</script>\n").unwrap();
         let config = parse_config(
