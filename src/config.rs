@@ -108,6 +108,14 @@ pub struct DriftSpec {
 }
 
 #[derive(Clone, Debug)]
+pub struct CategoricalDriftSpec {
+    pub baseline: BTreeMap<String, u64>,
+    pub warn: f64,
+    pub fail: f64,
+    pub severity: Severity,
+}
+
+#[derive(Clone, Debug)]
 pub struct ColumnSpec {
     pub name: String,
     pub column_type: Option<ColumnType>,
@@ -123,6 +131,7 @@ pub struct ColumnSpec {
     pub references: Option<Vec<String>>,
     pub max_age_hours: Option<f64>,
     pub drift: Option<DriftSpec>,
+    pub categorical_drift: Option<CategoricalDriftSpec>,
     pub severity: Severity,
 }
 
@@ -148,7 +157,7 @@ const TOP_KEYS: [&str; 7] = [
     "columns",
 ];
 
-const COLUMN_KEYS: [&str; 15] = [
+const COLUMN_KEYS: [&str; 16] = [
     "name",
     "type",
     "required",
@@ -163,6 +172,7 @@ const COLUMN_KEYS: [&str; 15] = [
     "references",
     "max_age_hours",
     "drift",
+    "categorical_drift",
     "severity",
 ];
 
@@ -547,6 +557,13 @@ fn parse_column(
         problems.push(format!("column {} drift needs a numeric type", label));
     }
 
+    let categorical_drift = item.get("categorical_drift").and_then(|v| {
+        if column_type != Some(ColumnType::Text) {
+            problems.push(format!("column {label} categorical_drift needs a string type"));
+        }
+        parse_categorical_drift(v, &label, sources.null_tokens, severity, problems)
+    });
+
     Some(ColumnSpec {
         name,
         column_type,
@@ -562,8 +579,70 @@ fn parse_column(
         references,
         max_age_hours,
         drift,
+        categorical_drift,
         severity,
     })
+}
+
+fn parse_categorical_drift(
+    value: &Value,
+    label: &str,
+    null_tokens: &[String],
+    default_severity: Severity,
+    problems: &mut Vec<String>,
+) -> Option<CategoricalDriftSpec> {
+    let prefix = format!("column {label} categorical_drift");
+    let Some(fields) = value.as_object() else {
+        problems.push(format!("{prefix} must be an object"));
+        return None;
+    };
+    for (key, _) in fields {
+        if !matches!(key.as_str(), "baseline" | "warn" | "fail" | "severity") {
+            problems.push(format!("{prefix} unknown setting {key}"));
+        }
+    }
+
+    let warn = value.get("warn").and_then(Value::as_f64).unwrap_or(0.0);
+    let fail = value.get("fail").and_then(Value::as_f64).unwrap_or(0.0);
+    if !(0.0 < warn && warn < fail && fail <= 1.0) {
+        problems.push(format!("{prefix} requires 0 < warn < fail <= 1"));
+    }
+    let severity = match value.get("severity") {
+        None => default_severity,
+        Some(v) => v.as_str().and_then(Severity::parse).unwrap_or_else(|| {
+            problems.push(format!("{prefix} severity is invalid"));
+            default_severity
+        }),
+    };
+
+    // JSON numbers use f64. Bound both the counts and their total so every
+    // count in the histogram survives conversion to an integer.
+    const MAX_TOTAL: u64 = (1_u64 << f64::MANTISSA_DIGITS) - 1;
+    let Some(counts) = value.get("baseline").and_then(Value::as_object) else {
+        problems.push(format!("{prefix} baseline must map labels to counts"));
+        return None;
+    };
+    let mut baseline = BTreeMap::new();
+    let mut total = 0_u64;
+    for (raw, value) in counts {
+        let key = raw.trim();
+        if key.is_empty() || is_null(key, null_tokens) || baseline.contains_key(key) {
+            problems.push(format!("{prefix} needs distinct, nonblank, non-null baseline labels"));
+            return None;
+        }
+        let count = value.as_f64().unwrap_or(0.0);
+        if count < 1.0 || count.fract() != 0.0 || count > (MAX_TOTAL - total) as f64 {
+            problems.push(format!("{prefix} needs positive integer counts totaling at most {MAX_TOTAL}"));
+            return None;
+        }
+        total += count as u64;
+        baseline.insert(key.to_owned(), count as u64);
+    }
+    if total < 10 {
+        problems.push(format!("{prefix} baseline needs at least 10 observations"));
+        return None;
+    }
+    Some(CategoricalDriftSpec { baseline, warn, fail, severity })
 }
 
 fn parse_drift(value: &Value, label: &str, problems: &mut Vec<String>) -> Option<DriftSpec> {

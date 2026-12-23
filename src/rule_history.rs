@@ -14,6 +14,7 @@ fn allowed_metric(kind: &str, name: &str, n: f64, checked: usize) -> bool {
         ("freshness", "future_rows") => n.fract() == 0.0 && n <= checked as f64,
         ("freshness", "newest_age_hours") | ("drift", "psi") => true,
         ("drift", "ks") => n <= 1.0,
+        ("categorical_drift", "chi_square_distance") => checked >= 10 && n <= 1.0,
         _ => false,
     }
 }
@@ -31,8 +32,8 @@ fn valid_counts(kind: &str, status: &str, rows: usize, checked: usize, failed: u
     match kind {
         "not_null" => checked == rows && (status == "pass") == (failed == 0),
         "freshness" if checked == 0 => status == "fail",
-        "drift" if checked < 10 => status == "warn" && failed == 0,
-        "drift" => failed == if status == "fail" { checked } else { 0 },
+        "drift" | "categorical_drift" if checked < 10 => status == "warn" && failed == 0,
+        "drift" | "categorical_drift" => failed == if status == "fail" { checked } else { 0 },
         "type" | "unique" | "range" | "pattern" | "allowed_values" | "referential"
         | "freshness" => status == binary,
         _ => false,
@@ -96,7 +97,11 @@ pub(crate) fn read_record(line: &str) -> Option<(HistoryEntry, Value)> {
             if !valid_counts(kind, status, entry.rows, checked, failed) {
                 return None;
             }
-            for (name, value) in detail.get("metrics")?.as_object()? {
+            let metrics = detail.get("metrics")?.as_object()?;
+            if kind == "categorical_drift" && metrics.len() != usize::from(checked >= 10) {
+                return None;
+            }
+            for (name, value) in metrics {
                 if !allowed_metric(kind, name, value.as_f64()?, checked) {
                     return None;
                 }

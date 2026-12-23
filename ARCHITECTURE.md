@@ -50,11 +50,17 @@ and SHA-256 fingerprint prefixes to locate affected records. Previews
 hide the first character when it would reveal the entire value.
 Fingerprints remain linkable, so restrict access to the reports.
 
-**Drift reports both statistics.** Population stability index reacts
+**Numeric drift reports both statistics.** Population stability index reacts
 to share movement across baseline deciles; Kolmogorov Smirnov reacts
 to the largest single gap between distribution curves. Reporting both
 with warn and fail lines keeps borderline calls auditable instead of
 hiding them behind one number.
+
+**Categorical drift compares proportions.** A sorted map keeps one pair of
+counts per distinct label, including those present in just one sample.
+Integer cross products preserve small differences before division. The
+rule reports a single symmetric chi-square distance and keeps the labels
+out of history. A batch shift has no individual failing rows.
 
 **History is append only JSON lines.** One line per run, no database,
 diffable in version control, and the trend is a pure function of the

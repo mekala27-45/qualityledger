@@ -34,11 +34,13 @@ Each column in the contract can declare any combination of:
 - Referential: every value must resolve against a reference key set.
 - Freshness: newest timestamp age against a reference time, plus
   future dated rows flagged as defects.
-- Drift compares a batch with its baseline using the population stability
+- Numeric drift compares a batch with its baseline using the population stability
   index (PSI) and the two-sample Kolmogorov-Smirnov statistic (KS).
   Thresholds are inclusive. By default, a KS gap of exactly 0.10 triggers
   a warning and a gap of 0.20 fails the rule. The checker counts tied
   values together and divides once after finding the largest gap.
+- Categorical drift checks how the share of each label in a string column
+  changed, including labels that appeared or disappeared.
 
 JSON uses scientific notation for nonzero numbers with magnitude below
 0.000001. Markdown uses it for metrics below 0.0001 in magnitude or at
@@ -70,6 +72,41 @@ Contract limits are stored as 64-bit floats. A plain integer literal for
 an integer column's `min` or `max` must be exactly representable or
 validation fails. Decimal and exponent notation and `number` columns
 retain floating-point semantics.
+
+## Check a change in order status
+
+A feed can use the right status codes while the fraction of orders marked
+paid drops from 80% to one third. The [example contract](examples/status-drift.json)
+compares the current batch with 80 paid, 10 shipped and 10 pending orders.
+
+```sh
+cargo run -- check examples/orders.csv examples/status-drift.json --history status.jsonl --out reports
+cargo run -- history status.jsonl orders --rule orders.status.categorical_drift --html > status.html
+```
+
+The first command intentionally exits with code 1. The 30 orders include
+10 paid, 10 shipped, 9 pending and 1 previously unseen status. The distance
+is about 0.225566, above the critical rule's 0.20 failure threshold.
+Open `status.html` to see the measurement. A shift applies to the whole
+batch, so this rule alone quarantines no rows. Use `allowed_values` to
+flag individual unknown codes.
+
+- Set `type` to `string`. Supply a `categorical_drift.baseline` object with
+  positive integer counts totaling 10 to 9,007,199,254,740,991. Labels
+  are case sensitive and trimmed on both sides. Blank, null and duplicate
+  baseline labels are rejected.
+- Set both thresholds with `0 < warn < fail <= 1`. Each threshold includes
+  equality. The rule inherits column severity unless you override it.
+  Fewer than 10 non-null current values give a warning without a distance.
+- For baseline shares `p` and current shares `q`, the symmetric chi-square
+  distance is `0.5 * sum((p - q)^2 / (p + q))` over all observed labels.
+  Identical proportions give 0 and disjoint sets give 1. Choose thresholds
+  from typical variation in your own batches. This distance is not a p-value.
+  The rule compares the unrounded distance and stores only aggregate
+  measurements in history.
+
+Existing JSON contracts work unchanged. Rust callers constructing
+`ColumnSpec` directly can set `categorical_drift: None` to omit this check.
 
 ## Score and verdict
 
@@ -132,10 +169,11 @@ cargo run -- history history.jsonl orders --rule orders.amount.drift --json
 
 Each entry in `rule_results` stores the status, checked and failed counts,
 and selected measurements when available. These include null rate, the age
-in hours of the newest valid timestamp, future row count, PSI and KS.
+in hours of the newest valid timestamp, future row count, PSI, KS and
+categorical chi-square distance.
 Cell values, row numbers and previews stay out of history. A row count
 failure measures the shortfall. A drift check can warn with zero failures
-when fewer than ten numeric observations are available.
+when fewer than ten usable observations are available.
 
 The JSON view returns `dataset`, `rule` and a `runs` array. Each run includes
 its ID, reference time, dataset score and verdict, rule status, counts
@@ -290,9 +328,9 @@ continuous integration next to the test suite.
   counts as a cell even when the file has only one column.
 - Referential checks take an inline key set in the contract. Very
   large reference tables belong in a join upstream.
-- Drift baselines are numeric samples in the contract, at least 10
-  values. Categorical drift is covered indirectly through allowed
-  values and referential checks.
+- Numeric drift needs at least 10 baseline values. Categorical drift uses
+  one counter per distinct label. Use it for categories with repeat
+  observations, and avoid high-cardinality identifiers.
 - Timestamps use UTC with an optional trailing `Z`. Fractional seconds
   must contain one or more digits and are truncated to whole seconds.
   Convert numeric offsets to UTC before loading the file. For example,
@@ -303,5 +341,4 @@ continuous integration next to the test suite.
 
 ## Roadmap
 
-- Categorical drift with chi square distance per column.
 - Contract diffing between runs to show which checks changed.
