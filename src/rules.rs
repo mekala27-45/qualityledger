@@ -256,6 +256,9 @@ fn column_rules(table: &Table, config: &Config, spec: &ColumnSpec, results: &mut
     if let Some(drift) = &spec.drift {
         results.push(drift_rule(&prefix, spec, &present, drift));
     }
+    if let Some(drift) = &spec.categorical_drift {
+        results.push(categorical_drift_rule(&prefix, spec, &present, drift));
+    }
 }
 
 fn rule(prefix: &str, spec: &ColumnSpec, kind: &'static str) -> RuleResult {
@@ -428,6 +431,44 @@ fn freshness_rule(
     result
 }
 
+fn categorical_drift_rule(
+    prefix: &str,
+    spec: &ColumnSpec,
+    present: &[(usize, &str)],
+    drift: &crate::config::CategoricalDriftSpec,
+) -> RuleResult {
+    let mut result = RuleResult::new(
+        format!("{prefix}.categorical_drift"),
+        Some(spec.name.clone()),
+        "categorical_drift",
+        drift.severity,
+    );
+    result.checked = present.len();
+    if present.len() < 10 {
+        result.status = Status::Warn;
+        result.message = format!(
+            "only {} non-null values, too few to judge categorical drift",
+            present.len()
+        );
+        return result;
+    }
+
+    let distance = stats::chi_square_distance(&drift.baseline, present);
+    result.metrics.push(("chi_square_distance".to_string(), distance));
+    if distance >= drift.fail {
+        result.status = Status::Fail;
+        // Apply the full deduction without attributing the shift to any row.
+        result.failed = present.len();
+    } else if distance >= drift.warn {
+        result.status = Status::Warn;
+    }
+    result.message = format!(
+        "chi-square distance {distance} (warn at {}, fail at {})",
+        drift.warn, drift.fail
+    );
+    result
+}
+
 fn drift_rule(
     prefix: &str,
     spec: &ColumnSpec,
@@ -492,6 +533,100 @@ mod tests {
         let table = load("orders", Format::Csv, csv).unwrap();
         let config = parse_config(config_text).unwrap();
         run_rules(&table, &config)
+    }
+
+    #[test]
+    fn inclusive_category_thresholds_survive_different_sample_sizes() {
+        for (baseline, a, b, threshold) in [
+            (r#"{"A":10}"#, 8, 4, 0.20_f64),
+            (r#"{"A":10}"#, 9, 7, 0.28),
+            (r#"{"A":1,"B":11}"#, 4, 12, 0.05),
+            (r#"{"A":8,"B":1,"C":1}"#, 10, 0, 1.0 / 9.0),
+        ] {
+            let contract = r#"{"dataset":"orders","columns":[{"name":"status","type":"string",
+                "categorical_drift":{"baseline":COUNTS,"warn":0.01,"fail":LIMIT}}]}"#
+                .replace("COUNTS", baseline);
+            let csv = format!("status\n{}{}", "A\n".repeat(a), "B\n".repeat(b));
+            // Raising the cutoff by one representable step must still matter.
+            let above = f64::from_bits(threshold.to_bits() + 1);
+            for (limit, expected) in [(threshold, Status::Fail), (above, Status::Warn)] {
+                let results = run(&csv, &contract.replace("LIMIT", &limit.to_string()));
+                let drift = results.iter().find(|r| r.kind == "categorical_drift").unwrap();
+                assert_eq!(drift.metrics[0].1, threshold);
+                assert_eq!(drift.status, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn orders_example_detects_a_change_in_status_mix() {
+        let results = run(
+            include_str!("../examples/orders.csv"),
+            include_str!("../examples/status-drift.json"),
+        );
+        let drift = results.iter().find(|r| r.id == "orders.status.categorical_drift").unwrap();
+        assert_eq!(drift.checked, 30);
+        assert_eq!(drift.status, Status::Fail);
+        assert_eq!(drift.severity, Severity::Critical);
+        assert!((drift.metrics[0].1 - 0.2255656108597285).abs() < 1e-14);
+    }
+
+    #[test]
+    fn category_shifts_include_both_new_and_missing_labels() {
+        let contract = r#"{
+            "dataset":"orders", "null_tokens":["skip"],
+            "columns":[{"name":"status","type":"string","severity":"minor",
+                "categorical_drift":{"baseline":{" A ":50,"B":50},"warn":0.05,"fail":1}}]
+        }"#;
+        for (a, b, c, expected, status) in [
+            (5, 5, 0, 0.0, Status::Pass),
+            (10, 0, 0, 1.0 / 3.0, Status::Warn),
+            (5, 4, 1, 1.0 / 18.0, Status::Warn),
+            (0, 0, 10, 1.0, Status::Fail),
+        ] {
+            let csv = format!(
+                "status\n{}{}{}skip\n",
+                "A\n".repeat(a), " B \n".repeat(b), "a\n".repeat(c)
+            );
+            let results = run(&csv, contract);
+            let drift = results.iter().find(|r| r.kind == "categorical_drift").unwrap();
+            assert_eq!(drift.severity, Severity::Minor);
+            assert_eq!(drift.status, status);
+            assert_eq!(drift.checked, 10);
+            assert!((drift.metrics[0].1 - expected).abs() < 1e-14);
+            assert!(drift.failing_rows.is_empty() && drift.all_failing_rows.is_empty());
+        }
+    }
+
+    #[test]
+    fn categorical_drift_rejects_invalid_histograms_and_thresholds() {
+        let valid = r#"{"dataset":"orders","columns":[{"name":"status","type":"string",
+            "categorical_drift":{"baseline":{"private-label":10},"warn":0.1,"fail":0.2}}]}"#;
+        assert!(parse_config(valid).is_ok());
+        for (key, replacement) in [
+            ("string", "integer"),
+            ("\"type\":\"string\",", ""),
+            ("{\"private-label\":10}", "[]"),
+            ("private-label", "  "),
+            ("private-label", " NULL "),
+            (":10}", ":10,\" private-label \":2}"),
+            (":10}", ":0}"),
+            (":10}", ":-12}"),
+            (":10}", ":9}"),
+            (":10}", ":10.5}"),
+            (":10}", ":\"10\"}"),
+            (":10}", ":9007199254740991,\"B\":1}"),
+            ("0.1", "0"),
+            ("0.1", "0.2"),
+            ("0.2", "1.1"),
+            ("0.2", "0.01"),
+            ("\"warn\":0.1,", ""),
+            ("0.2", "0.2,\"severity\":\"urgent\""),
+            ("0.2", "0.2,\"extra\":true"),
+        ] {
+            let errors = parse_config(&valid.replace(key, replacement)).unwrap_err();
+            assert!(errors.iter().all(|e| !e.contains("private-label")));
+        }
     }
 
     #[test]

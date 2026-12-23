@@ -219,3 +219,76 @@ fn offline_report_escapes_labels_and_retains_legacy_failures() {
     assert!(!page.contains("0 checked") && !page.contains("NaN"));
     f.run(&["history", "runs.jsonl", dataset, "--rule", id, "--json", "--html"], 2);
 }
+
+#[test]
+fn categorical_drift_tracks_changes_without_exposing_categories() {
+    let f = Fixture::new("categorical");
+    let id = "orders.amount.categorical_drift";
+    let metric = "chi_square_distance";
+    f.write("rules.json", r#"{
+        "dataset":"orders",
+        "columns":[{"name":"amount","type":"string","nullable":true,
+            "categorical_drift":{"baseline":{"first-label":6,"second-label":4},
+                "warn":0.04,"fail":0.3,"severity":"critical"}}]
+    }"#);
+    let check = [CHECK, &["--out", "out"]].concat();
+    let redacted = |text: &str| {
+        for label in ["first-label", "second-label", "private-category"] {
+            assert!(!text.contains(label), "category appeared in output");
+        }
+    };
+
+    // Nine non-null observations, an exact warning threshold, then no overlap.
+    let samples = [
+        (format!("{}NULL\n", "first-label\n".repeat(9)), 0),
+        (format!("{}{}", " first-label \n".repeat(4), "second-label\n".repeat(6)), 0),
+        ("private-category\n".repeat(10), 1),
+    ];
+    for (sample, code) in samples {
+        f.write("batch.csv", &format!("amount\n{sample}"));
+        redacted(&f.run(&check, code));
+        for file in ["report.json", "report.md", "report.html"] {
+            redacted(&fs::read_to_string(f.0.join("out").join(file)).unwrap());
+        }
+        let quarantine = fs::read_to_string(f.0.join("out/quarantine.json")).unwrap();
+        assert!(parse(&quarantine).unwrap().as_array().unwrap().is_empty());
+    }
+
+    let stored = f.history();
+    let args = ["history", "runs.jsonl", "orders", "--rule", id, "--json"];
+    let json = f.run(&args, 0);
+    let text = f.run(&args[..5], 0);
+    let html = f.run(&["history", "runs.jsonl", "orders", "--rule", id, "--html"], 0);
+    for output in [&stored, &json, &text, &html] {
+        redacted(output);
+    }
+    assert!(html.contains("Chi-square distance"));
+    assert!(text.contains("9 checked · too few to compare"));
+    assert!(text.contains("10 category observations compared"));
+    let report = parse(&json).unwrap();
+    let runs = report.get("runs").unwrap().as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    let expected = [
+        ("warn", 9.0, 0.0, None),
+        ("warn", 10.0, 0.0, Some(0.04)),
+        ("fail", 10.0, 10.0, Some(1.0)),
+    ];
+    for (run, (status, checked, failed, distance)) in runs.iter().zip(expected) {
+        assert_eq!(run.get("status").unwrap().as_str(), Some(status));
+        assert_eq!(run.get("verdict").unwrap().as_str(), Some(status));
+        assert_eq!(run.get("checked").unwrap().as_f64(), Some(checked));
+        assert_eq!(run.get("failed").unwrap().as_f64(), Some(failed));
+        let metrics = run.get("metrics").unwrap();
+        assert_eq!(metrics.get(metric).and_then(Value::as_f64), distance);
+        assert_eq!(metrics.as_object().unwrap().len(), usize::from(distance.is_some()));
+    }
+
+    for replacement in [r#""chi_square_distance":1.1"#, r#""other":1"#, ""] {
+        let bad = stored.replace(r#""chi_square_distance":1"#, replacement);
+        assert_ne!(bad, stored);
+        f.write("runs.jsonl", &bad);
+        f.run(&args, 2);
+        f.run(CHECK, 2);
+        assert_eq!(f.history(), bad);
+    }
+}

@@ -72,6 +72,7 @@ fn metrics(out: &mut String, values: &Value) {
                 "future_rows" => "Future rows",
                 "psi" => "PSI",
                 "ks" => "KS",
+                "chi_square_distance" => "Chi-square distance",
                 _ => "Value",
             };
             write!(

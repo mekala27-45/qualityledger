@@ -4,7 +4,7 @@
 //! the share of current values in each bin against the baseline share.
 //! The two sample Kolmogorov Smirnov statistic is the largest gap
 //! between the two empirical distribution curves. Both are reported on
-//! every drift rule so a verdict can be audited back to a number.
+//! every numeric drift rule so a verdict can be audited back to a number.
 
 // Normalize before adding or squaring. For finite observations both
 // the absolute mean and population deviation are bounded by max |x|.
@@ -142,6 +142,52 @@ pub fn ks_statistic(baseline: &[f64], current: &[f64]) -> f64 {
     }
     // Once either share reaches one, the remaining gap can only shrink.
     largest as f64 / (n * m) as f64
+}
+
+/// Half the symmetric chi-square distance between two frequency distributions.
+/// Both samples are nonempty. Compare the union, including new and lost labels.
+pub(crate) fn chi_square_distance(
+    baseline: &std::collections::BTreeMap<String, u64>,
+    current: &[(usize, &str)],
+) -> f64 {
+    // Sorted labels make summation independent of row and contract order.
+    let mut bins = std::collections::BTreeMap::<&str, (u64, u64)>::new();
+    for (label, &count) in baseline {
+        bins.insert(label.as_str(), (count, 0));
+    }
+    for &(_, value) in current {
+        bins.entry(value.trim()).or_default().1 += 1;
+    }
+
+    let m: u128 = baseline.values().map(|&count| u128::from(count)).sum();
+    let n = current.len() as u128;
+    let mut sum = 0.0;
+    let mut correction = 0.0;
+    for &(base, observed) in bins.values() {
+        // Subtract counts on a common denominator before rounding to f64.
+        let x = u128::from(base) * n;
+        let y = u128::from(observed) * m;
+        let delta = x.abs_diff(y) as f64;
+        let weight = (x + y) as f64;
+        let square = delta * delta;
+        let term = square / weight;
+
+        // Keep the remainders of the square, division and addition. Rounding
+        // each bin separately can turn a 0.20 failure into a warning.
+        let remainder = delta.mul_add(delta, -square) + (-term).mul_add(weight, square);
+        correction += remainder / weight;
+        let next = sum + term;
+        correction += if sum >= term {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        sum = next;
+    }
+    let scale = (2 * m * n) as f64;
+    let distance = sum / scale;
+    let remainder = (-distance).mul_add(scale, sum) + correction;
+    (distance + remainder / scale).min(1.0)
 }
 
 #[cfg(test)]

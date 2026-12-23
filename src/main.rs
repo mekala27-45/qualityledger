@@ -446,8 +446,9 @@ fn rule_counts(id: &str, run: &Value) -> String {
         Some("not_null") => format!("{checked} checked · {failed} missing"),
         Some("row_count") if failed > 0.0 => format!("{checked} present · short by {failed}"),
         Some("row_count") => format!("{checked} present · minimum met"),
-        Some("drift") if checked < 10.0 => format!("{checked} checked · too few to compare"),
+        Some("drift" | "categorical_drift") if checked < 10.0 => format!("{checked} checked · too few to compare"),
         Some("drift") => format!("{checked} numeric values compared"),
+        Some("categorical_drift") => format!("{checked} category observations compared"),
         _ => format!("{checked} checked · {failed} failed"),
     }
 }

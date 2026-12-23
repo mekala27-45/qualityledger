@@ -1,0 +1,16 @@
+{
+  "dataset": "orders",
+  "columns": [
+    {
+      "name": "status",
+      "type": "string",
+      "required": true,
+      "categorical_drift": {
+        "baseline": {"paid": 80, "shipped": 10, "pending": 10},
+        "warn": 0.10,
+        "fail": 0.20,
+        "severity": "critical"
+      }
+    }
+  ]
+}
