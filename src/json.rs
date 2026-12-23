@@ -186,13 +186,13 @@ fn write_escaped(out: &mut String, text: &str) {
 }
 
 pub fn parse(text: &str) -> Result<Value, String> {
-    parse_document(text, Context::Json)
+    parse_document(text, Context::Json, None)
 }
 
 /// Only direct fields of a JSON Lines row become table cells. Nested
 /// objects and arrays still use the normal JSON representation.
 pub(crate) fn parse_row(text: &str) -> Result<Value, String> {
-    parse_document(text, Context::Row)
+    parse_document(text, Context::Row, None)
 }
 
 #[derive(Clone, Copy)]
@@ -202,9 +202,19 @@ enum Context {
     Cell,
 }
 
-fn parse_document(text: &str, context: Context) -> Result<Value, String> {
+// Only the contract reader needs to check integer bounds against their
+// original spelling. Keep the general JSON reader and row format unchanged.
+pub(crate) fn parse_contract(text: &str, problems: &mut Vec<String>) -> Result<Value, String> {
+    parse_document(text, Context::Json, Some(problems))
+}
+
+fn parse_document(
+    text: &str,
+    context: Context,
+    contract_problems: Option<&mut Vec<String>>,
+) -> Result<Value, String> {
     let bytes: Vec<char> = text.chars().collect();
-    let mut parser = Parser { chars: &bytes, pos: 0 };
+    let mut parser = Parser { chars: &bytes, pos: 0, contract_problems };
     parser.skip_ws();
     let value = parser.value(context)?;
     parser.skip_ws();
@@ -217,6 +227,7 @@ fn parse_document(text: &str, context: Context) -> Result<Value, String> {
 struct Parser<'a> {
     chars: &'a [char],
     pos: usize,
+    contract_problems: Option<&'a mut Vec<String>>,
 }
 
 impl<'a> Parser<'a> {
@@ -394,6 +405,7 @@ impl<'a> Parser<'a> {
     fn object(&mut self, fields_context: Context) -> Result<Value, String> {
         self.expect('{')?;
         let mut fields = Vec::new();
+        let mut rounded = Vec::new();
         let mut keys = std::collections::HashSet::new();
         self.skip_ws();
         if self.peek() == Some('}') {
@@ -409,15 +421,35 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             self.expect(':')?;
             self.skip_ws();
+            let start = self.pos;
             let value = self.value(fields_context)?;
+            if self.contract_problems.is_some() && matches!(key.as_str(), "min" | "max") {
+                if let Some(n) = value.as_f64() {
+                    let token: String = self.chars[start..self.pos].iter().collect();
+                    if !token.contains(['.', 'e', 'E']) && token != format!("{n:.0}") {
+                        rounded.push(key.clone());
+                    }
+                }
+            }
             fields.push((key, value));
             self.skip_ws();
             match self.bump() {
                 Some(',') => continue,
-                Some('}') => return Ok(Value::Object(fields)),
+                Some('}') => break,
                 other => return Err(format!("expected , or }} got {:?}", other)),
             }
         }
+        let object = Value::Object(fields);
+        // The column type can occur after the bounds in a JSON object.
+        if !rounded.is_empty() && object.get("type").and_then(Value::as_str) == Some("integer") {
+            if let Some(problems) = self.contract_problems.as_mut() {
+                let name = object.get("name").and_then(Value::as_str).unwrap_or("?");
+                for key in rounded {
+                    problems.push(format!("column {name} {key} cannot be represented exactly"));
+                }
+            }
+        }
+        Ok(object)
     }
 }
 

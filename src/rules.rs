@@ -6,7 +6,7 @@
 //! carries checked and failed counts, so a rate in a report always has
 //! its denominator next to it.
 
-use crate::config::{ColumnSpec, Config, Severity};
+use crate::config::{ColumnSpec, ColumnType, Config, Severity};
 use crate::datetime;
 use crate::stats;
 use crate::table::{is_null, Table};
@@ -186,10 +186,7 @@ fn column_rules(table: &Table, config: &Config, spec: &ColumnSpec, results: &mut
     if spec.min.is_some() || spec.max.is_some() {
         let failing: Vec<usize> = present
             .iter()
-            .filter(|(_, v)| match v.trim().parse::<f64>() {
-                Ok(n) => spec.min.map_or(false, |lo| n < lo) || spec.max.map_or(false, |hi| n > hi),
-                Err(_) => false, // type rule owns unparsable values
-            })
+            .filter(|(_, v)| outside_range(spec, v.trim()))
             .map(|(row, _)| *row)
             .collect();
         let mut result = rule(&prefix, spec, "range");
@@ -265,8 +262,30 @@ fn rule(prefix: &str, spec: &ColumnSpec, kind: &'static str) -> RuleResult {
     )
 }
 
+// Compare valid integer cells before converting anything to floating point.
+// The wider limits leave room for a bound just outside the entire i64 domain.
+// A malformed cell belongs to the type rule.
+fn outside_range(spec: &ColumnSpec, text: &str) -> bool {
+    if spec.column_type == Some(ColumnType::Integer) {
+        let Ok(value) = text.parse::<i64>() else { return false };
+        let n = i128::from(value);
+        return spec.min.is_some_and(|lo| n < lo.ceil() as i128)
+            || spec.max.is_some_and(|hi| n > hi.floor() as i128);
+    }
+    let Ok(n) = text.parse::<f64>() else { return false };
+    n.is_finite()
+        && (spec.min.is_some_and(|lo| n < lo) || spec.max.is_some_and(|hi| n > hi))
+}
+
 fn range_message(spec: &ColumnSpec, passing: bool) -> String {
-    let bounds = match (spec.min, spec.max) {
+    let display = |n: f64| {
+        if spec.column_type == Some(ColumnType::Integer) && n.fract() == 0.0 {
+            format!("{n:.0}")
+        } else {
+            n.to_string()
+        }
+    };
+    let bounds = match (spec.min.map(display), spec.max.map(display)) {
         (Some(lo), Some(hi)) => format!("between {} and {}", lo, hi),
         (Some(lo), None) => format!("at or above {}", lo),
         (None, Some(hi)) => format!("at or below {}", hi),
@@ -468,6 +487,47 @@ mod tests {
         let table = load("orders", Format::Csv, csv).unwrap();
         let config = parse_config(config_text).unwrap();
         run_rules(&table, &config)
+    }
+
+    #[test]
+    fn adjacent_integer_cells_do_not_collapse_at_a_range_limit() {
+        let contract = r#"{"dataset":"orders","columns":[{"name":"id","type":"integer",
+            "min":-9007199254740992,"max":9007199254740992}]}"#;
+        let config = parse_config(contract).unwrap();
+        let ids = [
+            "9007199254740992", "9007199254740993",
+            "-9007199254740992", "-9007199254740993",
+        ];
+        let csv = format!("id\n{}", ids.join("\n"));
+        let lines = ids.iter().map(|id| format!(r#"{{"id":{id}}}"#)).collect::<Vec<_>>().join("\n");
+        for (format, data) in [(Format::Csv, csv.as_str()), (Format::Tsv, csv.as_str()), (Format::JsonLines, lines.as_str())] {
+            let table = load("orders", format, data).unwrap();
+            let results = run_rules(&table, &config);
+            let range = results.iter().find(|r| r.kind == "range").unwrap();
+            assert_eq!(range.all_failing_rows, vec![2, 4]);
+        }
+    }
+
+    #[test]
+    fn integer_ranges_round_inward_and_leave_bad_cells_to_type_checks() {
+        let results = run(
+            "id\n-2\n-1\n0\n1\n2\n3.5\n",
+            r#"{"dataset":"orders","columns":[{"name":"id","type":"integer","min":-1.5,"max":1.5}]}"#,
+        );
+        let find = |kind: &str| results.iter().find(|r| r.kind == kind).unwrap();
+        assert_eq!(find("range").all_failing_rows, vec![1, 5]);
+        assert_eq!(find("type").all_failing_rows, vec![6]);
+    }
+
+    #[test]
+    fn a_limit_outside_i64_does_not_saturate_to_the_largest_cell() {
+        let results = run(
+            "id\n9223372036854775807\n",
+            r#"{"dataset":"orders","columns":[{"name":"id","type":"integer","min":9223372036854775808}]}"#,
+        );
+        let range = results.iter().find(|r| r.kind == "range").unwrap();
+        assert_eq!(range.all_failing_rows, vec![1]);
+        assert!(range.message.contains("9223372036854775808"));
     }
 
     #[test]
