@@ -111,6 +111,13 @@ unrounded score. The CLI checks existing entries before
 appending. If a read or parse fails, it exits with code 2 and leaves
 the previous bytes intact.
 
+Before writing history or reports, `check` rejects output paths that
+overlap an input, a reference file or another output. This includes
+existing hard links on Unix and Windows. If Windows cannot identify
+an existing file during this comparison, the command stops with code 2.
+Keep these paths stable during the run. The check happens before writing
+and cannot prevent another process from replacing a path afterward.
+
 ### Follow a single rule
 
 A batch can still score 100 when the fraction of missing discounts

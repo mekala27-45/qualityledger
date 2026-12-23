@@ -144,9 +144,17 @@ fn history_cannot_append_to_a_lookup_that_is_also_a_valid_ledger() {
     f.run(RECORD, &bindings, 2);
     assert_eq!(f.read("runs.jsonl"), entry.to_json_line());
     assert!(!f.0.join("out").exists());
+
+    #[cfg(any(unix, windows))]
+    {
+        fs::hard_link(f.0.join("runs.jsonl"), f.0.join("lookup.jsonl")).unwrap();
+        f.run(RECORD, &["--reference", "customers", "lookup.jsonl"], 2);
+        assert_eq!(f.read("lookup.jsonl"), entry.to_json_line());
+        assert!(!f.0.join("out").exists());
+    }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn report_alias_cannot_overwrite_the_lookup_or_append_history() {
     let f = Fixture::new("alias");
@@ -156,4 +164,16 @@ fn report_alias_cannot_overwrite_the_lookup_or_append_history() {
     assert_eq!(f.read("keys.jsonl"), KEYS);
     assert!(!f.0.join("runs.jsonl").exists());
     assert!(!f.0.join("out/report.md").exists());
+}
+
+#[test]
+fn a_separate_file_with_the_same_bytes_can_be_replaced() {
+    let f = Fixture::new("distinct");
+    fs::create_dir(f.0.join("out")).unwrap();
+    f.write("out/report.json", KEYS);
+    f.write("out/report.json.jsonl", KEYS);
+    f.run(RECORD, &["--reference", "customers", "out/report.json.jsonl"], 0);
+    assert_eq!(f.read("out/report.json.jsonl"), KEYS);
+    assert!(f.read("out/report.json").contains(RULE));
+    assert!(f.0.join("runs.jsonl").exists());
 }

@@ -17,3 +17,13 @@ jobs:
         run: cargo run -- eval
       - name: Demo smoke test
         run: cargo run -- demo
+
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run tests on Windows
+        run: cargo test
