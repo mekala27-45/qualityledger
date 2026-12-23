@@ -247,3 +247,58 @@ fn conflicting_outputs_are_refused_before_creating_or_appending_files() {
     }
     fs::remove_dir(&dir).unwrap();
 }
+
+#[test]
+fn large_json_integer_keys_match_csv_and_only_actual_repeats_fail() {
+    let ids = [
+        "9007199254740992", "9007199254740993", "-9007199254740992", "-9007199254740993",
+        "9223372036854775806", "9223372036854775807", "-9223372036854775808",
+        "-9223372036854775807", "9007199254740993",
+    ];
+    let lines = ids
+        .iter()
+        .map(|id| format!(r#"{{"id":{id}}}"#))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let json = load("t", Format::JsonLines, &lines).unwrap();
+    let csv = load("t", Format::Csv, &format!("id\n{}", ids.join("\n"))).unwrap();
+    assert_eq!(json.rows, csv.rows);
+
+    let config = parse_config(
+        r#"{"columns":[{"name":"id","type":"integer","unique":true,"severity":"critical"}]}"#,
+    )
+    .unwrap();
+    let result = run_check(&json, &config);
+    assert_eq!(result.quarantine.len(), 1);
+    assert_eq!(result.quarantine[0].row, 9);
+    assert_eq!(result.quarantine[0].rules, ["dataset.id.unique"]);
+}
+
+#[test]
+fn adjacent_json_ids_require_distinct_reference_keys() {
+    let config = parse_config(
+        r#"{"columns":[{"name":"id","type":"integer","severity":"critical","references":["9007199254740992"]}]}"#,
+    )
+    .unwrap();
+    let lines = concat!(
+        "{\"id\":9007199254740992}\n",
+        "{\"id\":9007199254740993}\n",
+        "{\"id\":\"9007199254740992\"}\n",
+    );
+    let table = load("t", Format::JsonLines, lines).unwrap();
+    let result = run_check(&table, &config);
+    assert_eq!(result.quarantine.len(), 1);
+    assert_eq!(result.quarantine[0].row, 2);
+    assert_eq!(result.quarantine[0].rules, ["dataset.id.referential"]);
+}
+
+#[test]
+fn only_plain_integer_cells_keep_their_token_text() {
+    let row = r#"{"a":-0,"b":0,"c":1e5,"d":100000.0,"e":{"id":42},"f":[1,2]}"#;
+    let table = load("t", Format::JsonLines, row).unwrap();
+    assert_eq!(table.rows[0], ["-0", "0", "100000", "100000", r#"{"id":42}"#, "[1,2]"]);
+    for bad in ["01", "-", "-01", "3e+", "1.", "1e999"] {
+        let input = format!(r#"{{"id":{bad}}}"#);
+        assert!(load("t", Format::JsonLines, &input).is_err(), "{input}");
+    }
+}

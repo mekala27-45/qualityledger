@@ -48,6 +48,12 @@ Only a separator, a record ending or the end of input may follow its
 closing quote. Malformed quoting, ragged rows and duplicate headers stop
 the check with a physical line number before any history or report is written.
 
+For JSON Lines, a plain integer in a top-level field keeps its exact digits
+and sign. The IDs `9007199254740992` and `9007199254740993` remain distinct
+for uniqueness and reference checks, just as in CSV. These checks compare
+text, so `-0` and `0` are distinct keys. Use strings for identifiers with
+leading zeros. Decimal and exponent forms still use floating-point conversion.
+
 ## Score and verdict
 
 The score starts at 100. A failed rule removes a share of its severity
