@@ -1,0 +1,11 @@
+{
+  "dataset": "orders",
+  "columns": [
+    {
+      "name": "customer_id",
+      "required": true,
+      "severity": "critical",
+      "references": { "source": "customers", "column": "id" }
+    }
+  ]
+}

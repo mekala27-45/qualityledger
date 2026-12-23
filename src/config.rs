@@ -9,7 +9,8 @@
 use crate::datetime;
 use crate::json::Value;
 use crate::pattern::Pattern;
-use crate::table::default_null_tokens;
+use crate::table::{default_null_tokens, is_null, Table};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -168,6 +169,15 @@ const COLUMN_KEYS: [&str; 15] = [
 /// Parse and validate a config document. On failure every problem found
 /// is returned so one edit round can fix the whole file.
 pub fn parse_config(text: &str) -> Result<Config, Vec<String>> {
+    parse_config_with_references(text, &BTreeMap::new())
+}
+
+/// Resolve named reference tables supplied by the caller. A contract cannot
+/// open files, and an unbound or unused source is a configuration error.
+pub fn parse_config_with_references(
+    text: &str,
+    tables: &BTreeMap<String, Table>,
+) -> Result<Config, Vec<String>> {
     let mut problems: Vec<String> = Vec::new();
     let value = crate::json::parse_contract(text, &mut problems)
         .map_err(|e| vec![format!("config is not valid JSON: {}", e)])?;
@@ -235,6 +245,11 @@ pub fn parse_config(text: &str) -> Result<Config, Vec<String>> {
         },
     };
 
+    let mut sources = ReferenceSources {
+        tables,
+        used: BTreeSet::new(),
+        null_tokens: &null_tokens,
+    };
     let mut columns = Vec::new();
     match value.get("columns").and_then(|v| v.as_array()) {
         None => problems.push("columns must be a non empty array".to_string()),
@@ -247,7 +262,7 @@ pub fn parse_config(text: &str) -> Result<Config, Vec<String>> {
                     problems.push(format!("columns[{}] must be an object", index));
                     continue;
                 }
-                match parse_column(item, &mut problems) {
+                match parse_column(item, &mut sources, &mut problems) {
                     Some(spec) => {
                         if columns.iter().any(|c: &ColumnSpec| c.name == spec.name) {
                             problems.push(format!("duplicate column {}", spec.name));
@@ -261,6 +276,11 @@ pub fn parse_config(text: &str) -> Result<Config, Vec<String>> {
         }
     }
 
+    for name in tables.keys() {
+        if !sources.used.contains(name) {
+            problems.push(format!("unused reference source {name}"));
+        }
+    }
     if columns.iter().any(|c| c.max_age_hours.is_some()) && reference_time.is_none() {
         problems.push("freshness checks need reference_time in the config".to_string());
     }
@@ -302,7 +322,52 @@ fn string_list(value: &Value) -> Option<Vec<String>> {
         .collect()
 }
 
-fn parse_column(item: &Value, problems: &mut Vec<String>) -> Option<ColumnSpec> {
+struct ReferenceSources<'a> {
+    tables: &'a BTreeMap<String, Table>,
+    used: BTreeSet<String>,
+    null_tokens: &'a [String],
+}
+
+impl ReferenceSources<'_> {
+    fn keys(&mut self, spec: &Value) -> Result<Vec<String>, String> {
+        let field = |key| spec.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+        let (Some(source), Some(column)) = (field("source"), field("column")) else {
+            return Err("references requires both source and column".into());
+        };
+        if !matches!(spec.as_object(), Some(fields) if fields.len() == 2) {
+            return Err("references accepts only source and column for an external lookup".into());
+        }
+        self.used.insert(source.to_owned());
+        let table = self.tables.get(source)
+            .ok_or_else(|| format!("missing reference source {source}"))?;
+        let index = table.column_index(column)
+            .ok_or_else(|| format!("reference source {source} has no column {column}"))?;
+        if table.rows.is_empty() {
+            return Err(format!("reference source {source} has no rows"));
+        }
+
+        // Match the batch's trimmed text without converting IDs to numbers.
+        // Repeated keys do not add another match. Preserve first-seen order.
+        let mut seen = HashSet::new();
+        let mut keys = Vec::new();
+        for (offset, row) in table.rows.iter().enumerate() {
+            let key = row.get(index).map_or("", |value| value.trim());
+            if key.is_empty() || is_null(key, self.null_tokens) {
+                return Err(format!("reference source {source} has a missing key at row {}", offset + 1));
+            }
+            if seen.insert(key) {
+                keys.push(key.to_owned());
+            }
+        }
+        Ok(keys)
+    }
+}
+
+fn parse_column(
+    item: &Value,
+    sources: &mut ReferenceSources<'_>,
+    problems: &mut Vec<String>,
+) -> Option<ColumnSpec> {
     let fields = item.as_object()?;
     for (key, _) in fields {
         if !COLUMN_KEYS.contains(&key.as_str()) {
@@ -427,6 +492,15 @@ fn parse_column(item: &Value, problems: &mut Vec<String>) -> Option<ColumnSpec> 
 
     let references = match item.get("references") {
         None => None,
+        Some(v) if v.get("source").is_some() || v.get("column").is_some() => {
+            match sources.keys(v) {
+                Ok(keys) => Some(keys),
+                Err(error) => {
+                    problems.push(format!("column {label} {error}"));
+                    None
+                }
+            }
+        }
         Some(v) => {
             if let Some(fields) = v.as_object() {
                 for (key, _) in fields {
@@ -561,6 +635,25 @@ mod tests {
         assert!(parse_config(&text.replace("integer", "number")).is_ok());
         assert!(parse_config(&text.replace("9007199254740993", "9007199254740994")).is_ok());
         assert!(crate::json::parse(text).is_ok());
+    }
+
+    #[test]
+    fn one_lookup_can_supply_two_columns_without_changing_inline_keys() {
+        let text = r#"{"columns":[
+            {"name":"client","references":{"source":"users","column":"id"}},
+            {"name":"region","references":{"source":"users","column":"country"}},
+            {"name":"status","references":{"values":["open","paid"]}}
+        ]}"#;
+        let users = crate::table::load(
+            "users", crate::table::Format::Csv, "id,country\n 001 ,CA\n1,CA\n"
+        ).unwrap();
+        assert!(parse_config(text).is_err());
+        let tables = BTreeMap::from([("users".to_owned(), users)]);
+        let config = parse_config_with_references(text, &tables).unwrap();
+        let keys = |i: usize| config.columns[i].references.as_ref().unwrap().clone();
+        assert_eq!(keys(0), vec!["001", "1"]);
+        assert_eq!(keys(1), vec!["CA"]);
+        assert_eq!(keys(2), vec!["open", "paid"]);
     }
 
     #[test]
