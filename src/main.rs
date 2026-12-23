@@ -12,6 +12,8 @@
 //! 2 usage error, unreadable input, or refused config.
 
 mod timeline_html;
+#[cfg(windows)]
+mod windows_file_id;
 
 use qualityledger::config::{parse_config, parse_config_with_references};
 use qualityledger::eval;
@@ -264,17 +266,23 @@ fn destination(path: &Path) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+fn same_file(path: &Path, target: &Path) -> io::Result<bool> {
     #[cfg(unix)]
-    if let (Ok(left), Ok(right)) = (a.metadata(), b.metadata()) {
+    if let (Ok(left), Ok(right)) = (path.metadata(), target.metadata()) {
         use std::os::unix::fs::MetadataExt;
-        return left.dev() == right.dev() && left.ino() == right.ino();
+        return Ok(left.dev() == right.dev() && left.ino() == right.ino());
     }
     #[cfg(windows)]
-    if a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()) {
-        return true;
+    {
+        // The history and report names may coincide even on the first run.
+        if path.as_os_str().eq_ignore_ascii_case(target.as_os_str()) {
+            return Ok(true);
+        }
+        if let Some(id) = windows_file_id::get(target)? {
+            return Ok(Some(id) == windows_file_id::get(path)?);
+        }
     }
-    a == b
+    Ok(path == target)
 }
 
 fn check_paths(data: &str, config: &str, options: &Options<'_>) -> io::Result<()> {
@@ -293,13 +301,13 @@ fn check_paths(data: &str, config: &str, options: &Options<'_>) -> io::Result<()
         }
     }
     for target in targets {
-        if reserved.iter().any(|path| {
-            same_file(path, &target) || target.starts_with(path) || path.starts_with(&target)
-        }) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("conflicting input, history or report path: {}", target.display()),
-            ));
+        for path in &reserved {
+            if target.starts_with(path) || path.starts_with(&target) || same_file(path, &target)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("conflicting input, history or report path: {}", target.display()),
+                ));
+            }
         }
         reserved.push(target);
     }

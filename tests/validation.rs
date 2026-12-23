@@ -232,6 +232,10 @@ fn conflicting_outputs_are_refused_before_creating_or_appending_files() {
         std::os::unix::fs::symlink(&prior, &alias).unwrap();
         assert_eq!(run(&alias).status.code(), Some(2));
         fs::remove_file(&alias).unwrap();
+    }
+    #[cfg(any(unix, windows))]
+    {
+        let alias = dir.join("hard-link.jsonl");
         fs::hard_link(&prior, &alias).unwrap();
         assert_eq!(run(&alias).status.code(), Some(2));
         fs::remove_file(&alias).unwrap();
