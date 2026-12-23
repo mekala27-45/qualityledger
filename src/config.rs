@@ -199,9 +199,16 @@ pub fn parse_config(text: &str) -> Result<Config, Vec<String>> {
         },
     };
 
+    // Both the contract and rule history store counts as f64. Even a shortfall
+    // one row below the minimum must survive a JSON round trip exactly.
+    let max_rows = ((1_u64 << f64::MANTISSA_DIGITS) - 1).min(usize::MAX as u64);
     let min_rows = match value.get("min_rows") {
         None => 1,
         Some(v) => match v.as_f64() {
+            Some(n) if n > max_rows as f64 => {
+                problems.push(format!("min_rows must not exceed {max_rows}"));
+                1
+            }
             Some(n) if n >= 0.0 && n == n.trunc() => n as usize,
             _ => {
                 problems.push("min_rows must be a whole number at or above zero".to_string());
