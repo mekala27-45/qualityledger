@@ -48,7 +48,11 @@ pub struct RuleResult {
 
 impl RuleResult {
     pub fn failure_rate(&self) -> f64 {
-        if self.checked == 0 {
+        // Row count failures measure missing rows, which can exceed the
+        // number present. An empty batch below the minimum fails fully.
+        if self.kind == "row_count" && self.failed > self.checked {
+            1.0
+        } else if self.checked == 0 {
             0.0
         } else {
             self.failed as f64 / self.checked as f64

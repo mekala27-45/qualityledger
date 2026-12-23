@@ -83,6 +83,12 @@ pass only when every rule passes at or above the pass line. Every
 deduction is listed in the report, so the score can be recomputed by
 hand from the rule table.
 
+For the row count rule, `checked` counts rows present and `failed`
+counts rows missing from the required minimum. The failure rate is
+the shortfall divided by the number present, capped at 1. An empty
+batch has a rate of 1 when rows are required and 0 when `min_rows`
+is zero. Missing rows never create quarantine entries.
+
 ## Quarantine
 
 Rows that fail row level rules are quarantined with their data row
