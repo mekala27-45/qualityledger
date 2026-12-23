@@ -179,6 +179,41 @@ once, never partially applied.
 Reports export as Markdown, HTML with no scripts, and JSON, plus a
 separate quarantine JSON file.
 
+### Check customer IDs against another file
+
+The [customer contract](examples/customer-check.json) checks the orders
+against a separate [customer list](examples/customers.csv). Run both
+commands from the repository root.
+
+```sh
+cargo run -- validate examples/customer-check.json --reference customers examples/customers.csv
+cargo run -- check examples/orders.csv examples/customer-check.json --reference customers examples/customers.csv --out reports
+```
+
+Validation passes. The check exits with code 1 because order row 22 is
+the only one of 30 whose customer is missing from the list. The report
+uses the same `orders.customer_id.referential` rule as an inline key set.
+
+The contract declares `"references": {"source": "customers", "column": "id"}`.
+Only the caller supplies a file path. Bind each source once with
+`--reference NAME FILE`. A table can supply several columns. CSV, TSV,
+JSON Lines and NDJSON use the same readers as the batch. Library callers
+can pass a `BTreeMap<String, Table>` to
+`config::parse_config_with_references` without reading files in the parser.
+
+Keys match as case-sensitive text after trimming surrounding whitespace.
+Repeated lookup keys count once. Use strings for IDs with leading zeros.
+Batch nulls still follow the column's null rule. A missing, blank or
+null lookup key invalidates the source, including a key matching the
+contract's `null_tokens`. An empty lookup, unknown column, unused or
+missing binding, or a mix of inline and external keys stops the command
+with code 2 before reports or history are written.
+
+Lookup rows stay out of reports and history. Quarantine still masks
+the failing batch rows. Keep the lookup snapshot with the contract if
+you need to reproduce a run. The history ID describes the run summary
+and does not identify the lookup file.
+
 ## Contract example
 
 ```json
@@ -261,6 +296,5 @@ continuous integration next to the test suite.
 
 ## Roadmap
 
-- Reference keys loaded from a second data file.
 - Categorical drift with chi square distance per column.
 - Contract diffing between runs to show which checks changed.

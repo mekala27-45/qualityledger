@@ -10,7 +10,7 @@ use crate::config::{ColumnSpec, ColumnType, Config, Severity};
 use crate::datetime;
 use crate::stats;
 use crate::table::{is_null, Table};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -233,9 +233,10 @@ fn column_rules(table: &Table, config: &Config, spec: &ColumnSpec, results: &mut
         results.push(result);
     }
     if let Some(references) = &spec.references {
+        let keys: HashSet<&str> = references.iter().map(String::as_str).collect();
         let failing: Vec<usize> = present
             .iter()
-            .filter(|(_, v)| !references.iter().any(|a| a == v.trim()))
+            .filter(|(_, v)| !keys.contains(v.trim()))
             .map(|(row, _)| *row)
             .collect();
         let mut result = rule(&prefix, spec, "referential");

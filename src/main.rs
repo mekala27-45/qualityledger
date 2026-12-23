@@ -3,8 +3,8 @@
 //! Commands:
 //!   demo                              sample defective orders run
 //!   eval                              planted defect evaluation gates
-//!   validate <config.json>            check a contract on its own
-//!   check <data> <config.json> [--out dir] [--history file]
+//!   validate <config.json> [--reference name file]...
+//!   check <data> <config.json> [--reference name file]... [--out dir] [--history file]
 //!   history <file> <dataset>          score trend from a history file
 //!   history <file> <dataset> --rule <id> [--json|--html]
 //!
@@ -13,7 +13,7 @@
 
 mod timeline_html;
 
-use qualityledger::config::parse_config;
+use qualityledger::config::{parse_config, parse_config_with_references};
 use qualityledger::eval;
 use qualityledger::history::{trend, HistoryEntry};
 use qualityledger::json::Value;
@@ -22,6 +22,7 @@ use qualityledger::rule_history;
 use qualityledger::rules::RuleResult;
 use qualityledger::table::{load, Format};
 use qualityledger::{run_check, trend_for};
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -37,7 +38,8 @@ fn main() -> ExitCode {
         Some("history") => history_command(&args[1..]),
         _ => {
             eprintln!("usage: qualityledger <demo|eval|validate|check|history>");
-            eprintln!("  check <data.csv|data.tsv|data.jsonl> <config.json> [--out dir] [--history file]");
+            eprintln!("  validate <config.json> [--reference name file]...");
+            eprintln!("  check <data> <config.json> [--reference name file]... [--out dir] [--history file]");
             eprintln!("  history <file> <dataset> [--rule <id> [--json|--html]]");
             ExitCode::from(2)
         }
@@ -110,9 +112,55 @@ fn read_file(path: &str) -> Result<String, ExitCode> {
     })
 }
 
-fn load_config(path: &str) -> Result<qualityledger::config::Config, ExitCode> {
+#[derive(Default)]
+struct Options<'a> {
+    references: BTreeMap<&'a str, &'a str>,
+    history: Option<&'a str>,
+    out: Option<&'a str>,
+}
+
+fn options(args: &[String], allow_outputs: bool) -> Result<Options<'_>, String> {
+    let mut options = Options::default();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(flag) = args.next() {
+        let mut value = || {
+            args.next()
+                .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+                .ok_or_else(|| format!("missing value for {flag}"))
+        };
+        match flag {
+            "--reference" => {
+                let name = value()?;
+                let path = value()?;
+                if options.references.insert(name, path).is_some() {
+                    return Err(format!("duplicate reference source {name}"));
+                }
+            }
+            "--out" if allow_outputs => options.out = Some(value()?),
+            "--history" if allow_outputs => options.history = Some(value()?),
+            _ => return Err(format!("unknown argument {flag}")),
+        }
+    }
+    Ok(options)
+}
+
+fn load_config(path: &str, options: &Options<'_>) -> Result<qualityledger::config::Config, ExitCode> {
     let text = read_file(path)?;
-    parse_config(&text).map_err(|problems| {
+    let mut tables = BTreeMap::new();
+    for (&name, &file) in &options.references {
+        let Some(format) = Format::from_path(file) else {
+            eprintln!("reference {name} must end in .csv, .tsv, .jsonl, or .ndjson");
+            return Err(ExitCode::from(2));
+        };
+        let input = read_file(file)?;
+        let table = load(name, format, &input).map_err(|_| {
+            // Parser diagnostics may contain text from the lookup file.
+            eprintln!("reference {name} has malformed records or headers");
+            ExitCode::from(2)
+        })?;
+        tables.insert(name.to_owned(), table);
+    }
+    parse_config_with_references(&text, &tables).map_err(|problems| {
         eprintln!("config refused, {} problems:", problems.len());
         for problem in &problems {
             eprintln!("  - {}", problem);
@@ -123,10 +171,17 @@ fn load_config(path: &str) -> Result<qualityledger::config::Config, ExitCode> {
 
 fn validate(args: &[String]) -> ExitCode {
     let Some(path) = args.first() else {
-        eprintln!("usage: qualityledger validate <config.json>");
+        eprintln!("usage: qualityledger validate <config.json> [--reference name file]...");
         return ExitCode::from(2);
     };
-    match load_config(path) {
+    let options = match options(&args[1..], false) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+    };
+    match load_config(path, &options) {
         Ok(config) => {
             println!(
                 "config ok: dataset {}, {} columns, pass at {:.0}, warn at {:.0}",
@@ -222,13 +277,16 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a == b
 }
 
-fn check_paths(data: &str, config: &str, history: Option<&str>, out: Option<&str>) -> io::Result<()> {
+fn check_paths(data: &str, config: &str, options: &Options<'_>) -> io::Result<()> {
     let mut reserved = vec![destination(Path::new(data))?, destination(Path::new(config))?];
+    for path in options.references.values() {
+        reserved.push(destination(Path::new(path))?);
+    }
     let mut targets = Vec::new();
-    if let Some(path) = history {
+    if let Some(path) = options.history {
         targets.push(destination(Path::new(path))?);
     }
-    if let Some(dir) = out {
+    if let Some(dir) = options.out {
         let dir = destination(Path::new(dir))?;
         for name in REPORT_NAMES {
             targets.push(destination(&dir.join(name))?);
@@ -250,37 +308,25 @@ fn check_paths(data: &str, config: &str, history: Option<&str>, out: Option<&str
 
 fn check(args: &[String]) -> ExitCode {
     if args.len() < 2 {
-        eprintln!("usage: qualityledger check <data> <config.json> [--out dir] [--history file]");
+        eprintln!("usage: qualityledger check <data> <config.json> [--reference name file]... [--out dir] [--history file]");
         return ExitCode::from(2);
     }
     let data_path = &args[0];
     let config_path = &args[1];
-    let mut out_dir: Option<String> = None;
-    let mut history_path: Option<String> = None;
-    let mut i = 2;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--out" if i + 1 < args.len() => {
-                out_dir = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--history" if i + 1 < args.len() => {
-                history_path = Some(args[i + 1].clone());
-                i += 2;
-            }
-            other => {
-                eprintln!("unknown argument {}", other);
-                return ExitCode::from(2);
-            }
+    let options = match options(&args[2..], true) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
         }
-    }
+    };
 
-    if let Err(e) = check_paths(data_path, config_path, history_path.as_deref(), out_dir.as_deref()) {
+    if let Err(e) = check_paths(data_path, config_path, &options) {
         eprintln!("cannot use output paths: {}", e);
         return ExitCode::from(2);
     }
 
-    let config = match load_config(config_path) {
+    let config = match load_config(config_path, &options) {
         Ok(config) => config,
         Err(code) => return code,
     };
@@ -304,7 +350,7 @@ fn check(args: &[String]) -> ExitCode {
 
     // History: read prior entries, append this run, trend over all.
     let mut trend_value = None;
-    if let Some(path) = &history_path {
+    if let Some(path) = options.history {
         match append_history(path, &outcome.history_entry, &outcome.results) {
             Ok(entries) => trend_value = trend_for(&entries, &config),
             Err(e) => {
@@ -351,7 +397,7 @@ fn check(args: &[String]) -> ExitCode {
         );
     }
 
-    if let Some(dir) = &out_dir {
+    if let Some(dir) = options.out {
         if let Err(e) = std::fs::create_dir_all(dir) {
             eprintln!("cannot create {}: {}", dir, e);
             return ExitCode::from(2);
