@@ -99,6 +99,43 @@ fn malformed_rule_detail_refuses_read_and_append_without_rewriting() {
 }
 
 #[test]
+fn drift_thresholds_agree_with_the_saved_ks_statistic() {
+    let f = Fixture::new("ks");
+    f.write("rules.json", r#"{
+        "dataset":"orders",
+        "columns":[{"name":"amount","type":"number","drift":{
+            "severity":"critical","baseline":[0,0,0,0,10,10,10,10,10,10]
+        }}]
+    }"#);
+    // Replacing 10 with 9 leaves the PSI bin counts unchanged. At 9 the
+    // cumulative shares are 4/10 versus 5/10 or 6/10, the default KS limits.
+    for (replaced, code) in [(0, 0), (1, 0), (2, 1)] {
+        let csv = format!(
+            "amount\n{}{}{}",
+            "0\n".repeat(4),
+            "9\n".repeat(replaced),
+            "10\n".repeat(6 - replaced)
+        );
+        f.write("batch.csv", &csv);
+        f.run(CHECK, code);
+    }
+    let output = f.run(
+        &["history", "runs.jsonl", "orders", "--rule", "orders.amount.drift", "--json"],
+        0,
+    );
+    let report = parse(&output).unwrap();
+    let runs = report.get("runs").unwrap().as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    for (run, (status, ks)) in runs.iter().zip([("pass", 0.0), ("warn", 0.1), ("fail", 0.2)]) {
+        assert_eq!(run.get("status").unwrap().as_str(), Some(status));
+        assert_eq!(run.get("verdict").unwrap().as_str(), Some(status));
+        let metrics = run.get("metrics").unwrap();
+        assert_eq!(metrics.get("ks").unwrap().as_f64(), Some(ks));
+        assert_eq!(metrics.get("psi").unwrap().as_f64(), Some(0.0));
+    }
+}
+
+#[test]
 fn sample_ledger_and_published_report_match_the_cli() {
     let dir = Fixture::new("sample");
     // Use the original summary writer for the batch before rule tracking.

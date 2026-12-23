@@ -83,17 +83,28 @@ pub fn ks_statistic(baseline: &[f64], current: &[f64]) -> f64 {
     let mut cur = current.to_vec();
     base.sort_by(|a, b| a.partial_cmp(b).unwrap());
     cur.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let mut points: Vec<f64> = base.iter().chain(cur.iter()).copied().collect();
-    points.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    points.dedup();
-    let mut largest = 0.0f64;
-    for point in points {
-        let base_share =
-            base.iter().filter(|v| **v <= point).count() as f64 / base.len() as f64;
-        let cur_share = cur.iter().filter(|v| **v <= point).count() as f64 / cur.len() as f64;
-        largest = largest.max((base_share - cur_share).abs());
+    // Compare i/n and j/m over a common denominator. Subtracting rounded
+    // shares can turn an exact 0.2 threshold into 0.6 - 0.4 < 0.2.
+    let (n, m) = (base.len() as u128, cur.len() as u128);
+    let (mut i, mut j) = (0, 0);
+    let mut largest = 0u128;
+    while i < base.len() && j < cur.len() {
+        // Advance through every tie on both sides before measuring the gap.
+        let point = match base[i].partial_cmp(&cur[j]).unwrap() {
+            std::cmp::Ordering::Greater => cur[j],
+            _ => base[i],
+        };
+        while i < base.len() && base[i] == point {
+            i += 1;
+        }
+        while j < cur.len() && cur[j] == point {
+            j += 1;
+        }
+        let gap = (i as u128 * m).abs_diff(j as u128 * n);
+        largest = largest.max(gap);
     }
-    largest
+    // Once either share reaches one, the remaining gap can only shrink.
+    largest as f64 / (n * m) as f64
 }
 
 #[cfg(test)]
@@ -117,6 +128,23 @@ mod tests {
         let shifted = sample(40.0);
         assert!(population_stability_index(&base, &shifted) > 0.25);
         assert!(ks_statistic(&base, &shifted) > 0.5);
+    }
+
+    #[test]
+    fn ks_counts_all_ties_before_comparing_unequal_samples() {
+        let a = [1.0, -0.0, 1.0];
+        let b = [1.0, 1.0, 0.0, 1.0];
+        assert_eq!(ks_statistic(&a, &b), 1.0 / 12.0);
+        assert_eq!(ks_statistic(&b, &a), 1.0 / 12.0);
+        assert_eq!(ks_statistic(&[1.0, 1.0], &[1.0]), 0.0);
+    }
+
+    #[test]
+    fn ks_handles_large_interleaved_samples() {
+        let n = 100_000u32;
+        let a: Vec<_> = (0..n).rev().map(f64::from).collect();
+        let b: Vec<_> = (0..n).map(|i| f64::from(i) + 0.5).collect();
+        assert_eq!(ks_statistic(&a, &b), 1.0 / f64::from(n));
     }
 
     #[test]
