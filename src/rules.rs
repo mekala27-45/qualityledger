@@ -536,6 +536,29 @@ mod tests {
     }
 
     #[test]
+    fn inclusive_category_thresholds_survive_different_sample_sizes() {
+        for (baseline, a, b, threshold) in [
+            (r#"{"A":10}"#, 8, 4, 0.20_f64),
+            (r#"{"A":10}"#, 9, 7, 0.28),
+            (r#"{"A":1,"B":11}"#, 4, 12, 0.05),
+            (r#"{"A":8,"B":1,"C":1}"#, 10, 0, 1.0 / 9.0),
+        ] {
+            let contract = r#"{"dataset":"orders","columns":[{"name":"status","type":"string",
+                "categorical_drift":{"baseline":COUNTS,"warn":0.01,"fail":LIMIT}}]}"#
+                .replace("COUNTS", baseline);
+            let csv = format!("status\n{}{}", "A\n".repeat(a), "B\n".repeat(b));
+            // Raising the cutoff by one representable step must still matter.
+            let above = f64::from_bits(threshold.to_bits() + 1);
+            for (limit, expected) in [(threshold, Status::Fail), (above, Status::Warn)] {
+                let results = run(&csv, &contract.replace("LIMIT", &limit.to_string()));
+                let drift = results.iter().find(|r| r.kind == "categorical_drift").unwrap();
+                assert_eq!(drift.metrics[0].1, threshold);
+                assert_eq!(drift.status, expected);
+            }
+        }
+    }
+
+    #[test]
     fn orders_example_detects_a_change_in_status_mix() {
         let results = run(
             include_str!("../examples/orders.csv"),

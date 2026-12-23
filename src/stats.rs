@@ -161,26 +161,33 @@ pub(crate) fn chi_square_distance(
 
     let m: u128 = baseline.values().map(|&count| u128::from(count)).sum();
     let n = current.len() as u128;
-    let scale = (m * n) as f64;
-    let mut exclusive = 0_u128;
     let mut sum = 0.0;
     let mut correction = 0.0;
     for &(base, observed) in bins.values() {
         // Subtract counts on a common denominator before rounding to f64.
         let x = u128::from(base) * n;
         let y = u128::from(observed) * m;
-        if x == 0 || y == 0 {
-            exclusive += x + y;
-            continue;
-        }
         let delta = x.abs_diff(y) as f64;
-        let term = delta * delta / ((x + y) as f64 * scale);
-        let adjusted = term - correction;
-        let next = sum + adjusted;
-        correction = (next - sum) - adjusted;
+        let weight = (x + y) as f64;
+        let square = delta * delta;
+        let term = square / weight;
+
+        // Keep the remainders of the square, division and addition. Rounding
+        // each bin separately can turn a 0.20 failure into a warning.
+        let remainder = delta.mul_add(delta, -square) + (-term).mul_add(weight, square);
+        correction += remainder / weight;
+        let next = sum + term;
+        correction += if sum >= term {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
         sum = next;
     }
-    (0.5 * (sum + exclusive as f64 / scale)).min(1.0)
+    let scale = (2 * m * n) as f64;
+    let distance = sum / scale;
+    let remainder = (-distance).mul_add(scale, sum) + correction;
+    (distance + remainder / scale).min(1.0)
 }
 
 #[cfg(test)]
