@@ -168,8 +168,9 @@ const COLUMN_KEYS: [&str; 15] = [
 /// Parse and validate a config document. On failure every problem found
 /// is returned so one edit round can fix the whole file.
 pub fn parse_config(text: &str) -> Result<Config, Vec<String>> {
-    let value = crate::json::parse(text).map_err(|e| vec![format!("config is not valid JSON: {}", e)])?;
     let mut problems: Vec<String> = Vec::new();
+    let value = crate::json::parse_contract(text, &mut problems)
+        .map_err(|e| vec![format!("config is not valid JSON: {}", e)])?;
     let Some(fields) = value.as_object() else {
         return Err(vec!["config root must be a JSON object".to_string()]);
     };
@@ -549,6 +550,18 @@ fn parse_drift(value: &Value, label: &str, problems: &mut Vec<String>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_limits_must_not_round_into_another_integer() {
+        let text = r#"{"columns":[{"min":-9007199254740993,"max":9007199254740993,
+            "name":"id","type":"integer"}]}"#;
+        let problems = parse_config(text).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("id min cannot be represented exactly")));
+        assert!(problems.iter().any(|p| p.contains("id max cannot be represented exactly")));
+        assert!(parse_config(&text.replace("integer", "number")).is_ok());
+        assert!(parse_config(&text.replace("9007199254740993", "9007199254740994")).is_ok());
+        assert!(crate::json::parse(text).is_ok());
+    }
 
     #[test]
     fn valid_config_parses() {

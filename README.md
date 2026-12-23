@@ -60,6 +60,17 @@ for uniqueness and reference checks, just as in CSV. These checks compare
 text, so `-0` and `0` are distinct keys. Use strings for identifiers with
 leading zeros. Decimal and exponent forms still use floating-point conversion.
 
+Integer ranges compare each signed 64-bit cell directly with the inclusive
+limits. With a maximum of `9007199254740992`, the next integer fails
+even though both values round to the same floating-point number.
+Fractional limits round inward for an integer column. A malformed integer
+is reported by the type rule.
+
+Contract limits are stored as 64-bit floats. A plain integer literal for
+an integer column's `min` or `max` must be exactly representable or
+validation fails. Decimal and exponent notation and `number` columns
+retain floating-point semantics.
+
 ## Score and verdict
 
 The score starts at 100. A failed rule removes a share of its severity
