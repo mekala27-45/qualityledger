@@ -118,7 +118,8 @@ fail when any critical rule fails or the score drops below the warn
 line, warn when anything failed or warned below the pass line, and
 pass only when every rule passes at or above the pass line. Every
 deduction is listed in the report, so the score can be recomputed by
-hand from the rule table.
+hand from the rule table. Reordering checks leaves the score and verdict
+unchanged. The report lists deductions in the order the checks ran.
 
 For the row count rule, `checked` counts rows present and `failed`
 counts rows missing from the required minimum. The failure rate is
