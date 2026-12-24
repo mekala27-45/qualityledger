@@ -3,6 +3,7 @@
 //! Commands:
 //!   demo                              sample defective orders run
 //!   eval                              planted defect evaluation gates
+//!   diff OLD NEW [--old-reference name file]... [--new-reference name file]... [--json]
 //!   validate <config.json> [--reference name file]...
 //!   check <data> <config.json> [--reference name file]... [--out dir] [--history file]
 //!   history <file> <dataset>          score trend from a history file
@@ -11,6 +12,7 @@
 //! Exit codes: 0 pass or warn verdict, 1 fail verdict or failed gate,
 //! 2 usage error, unreadable input, or refused config.
 
+mod contract_diff;
 mod timeline_html;
 #[cfg(windows)]
 mod windows_file_id;
@@ -36,10 +38,12 @@ fn main() -> ExitCode {
         Some("demo") => demo(),
         Some("eval") => run_eval_command(),
         Some("validate") => validate(&args[1..]),
+        Some("diff") => contract_diff::command(&args[1..]),
         Some("check") => check(&args[1..]),
         Some("history") => history_command(&args[1..]),
         _ => {
-            eprintln!("usage: qualityledger <demo|eval|validate|check|history>");
+            eprintln!("usage: qualityledger <demo|eval|validate|diff|check|history>");
+            eprintln!("  diff OLD NEW [--old-reference name file]... [--new-reference name file]... [--json]");
             eprintln!("  validate <config.json> [--reference name file]...");
             eprintln!("  check <data> <config.json> [--reference name file]... [--out dir] [--history file]");
             eprintln!("  history <file> <dataset> [--rule <id> [--json|--html]]");
