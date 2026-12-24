@@ -8,6 +8,7 @@
 
 use crate::config::{ColumnSpec, ColumnType, Config, Severity};
 use crate::datetime;
+use crate::json::format_number;
 use crate::stats;
 use crate::table::{is_null, Table};
 use std::collections::{HashMap, HashSet};
@@ -327,22 +328,27 @@ fn null_rule(prefix: &str, spec: &ColumnSpec, nulls: &[bool]) -> RuleResult {
     if rate > spec.max_null_rate {
         result.status = Status::Fail;
         result.message = format!(
-            "null rate {:.3} above limit {:.3}",
-            rate, spec.max_null_rate
+            "null rate {} above limit {}",
+            format_number(rate),
+            format_number(spec.max_null_rate)
         );
     } else if spec.warn_null_rate.map_or(false, |warn| rate > warn) {
         result.status = Status::Warn;
         result.all_failing_rows.clear();
         result.failing_rows.clear();
         result.message = format!(
-            "null rate {:.3} above watch line {:.3}",
-            rate,
-            spec.warn_null_rate.unwrap()
+            "null rate {} above watch line {}",
+            format_number(rate),
+            format_number(spec.warn_null_rate.unwrap())
         );
     } else {
         result.status = Status::Pass;
         result.failed = 0;
-        result.message = format!("null rate {:.3} within limit {:.3}", rate, spec.max_null_rate);
+        result.message = format!(
+            "null rate {} within limit {}",
+            format_number(rate),
+            format_number(spec.max_null_rate)
+        );
         // Within the allowance, nulls are not quarantined.
         result.all_failing_rows.clear();
         result.failing_rows.clear();

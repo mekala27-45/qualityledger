@@ -99,6 +99,47 @@ fn malformed_rule_detail_refuses_read_and_append_without_rewriting() {
 }
 
 #[test]
+fn null_rate_keeps_its_side_of_the_threshold_in_reports_and_history() {
+    let f = Fixture::new("rate-precision");
+    let id = "orders.amount.not_null";
+    let check = [CHECK, &["--out", "out"]].concat();
+    // Six-place rounding puts 1/3 below 0.3333331 and 2/3 above 0.6666669.
+    let cases = [
+        ("1\n2\nNULL\n", r#""max_null_rate":0.3333331"#,
+         1, "fail", 1.0 / 3.0, "above limit 0.3333331"),
+        ("1\nNULL\nNULL\n", r#""max_null_rate":0.6666669"#,
+         0, "pass", 2.0 / 3.0, "within limit 0.6666669"),
+        ("1\n2\nNULL\n", r#""max_null_rate":1,"warn_null_rate":0.3333331"#,
+         0, "warn", 1.0 / 3.0, "above watch line 0.3333331"),
+    ];
+    for (data, limits, code, status, rate, reason) in cases {
+        f.write("rules.json", &format!(r#"{{
+            "dataset":"orders",
+            "columns":[{{"name":"amount","severity":"critical",{limits}}}]
+        }}"#));
+        f.write("batch.csv", &format!("amount\n{data}"));
+        f.run(&check, code);
+        let report = parse(&fs::read_to_string(f.0.join("out/report.json")).unwrap()).unwrap();
+        let rule = report.get("rules").unwrap().as_array().unwrap().iter()
+            .find(|rule| rule.get("id").and_then(Value::as_str) == Some(id)).unwrap();
+        let message = format!("null rate {rate} {reason}");
+        assert_eq!(rule.get("message").and_then(Value::as_str), Some(message.as_str()));
+
+        let record = parse(f.history().lines().last().unwrap()).unwrap();
+        let stored = record.get("rule_results").unwrap().get(id).unwrap();
+        let view = parse(&f.run(
+            &["history", "runs.jsonl", "orders", "--rule", id, "--json"], 0,
+        )).unwrap();
+        let latest = view.get("runs").unwrap().as_array().unwrap().last().unwrap();
+        for detail in [rule, stored, latest] {
+            assert_eq!(detail.get("status").and_then(Value::as_str), Some(status));
+            let metrics = detail.get("metrics").unwrap();
+            assert_eq!(metrics.get("null_rate").and_then(Value::as_f64), Some(rate));
+        }
+    }
+}
+
+#[test]
 fn drift_thresholds_agree_with_the_saved_ks_statistic() {
     let f = Fixture::new("ks");
     f.write("rules.json", r#"{
