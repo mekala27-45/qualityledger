@@ -383,4 +383,3 @@ continuous integration next to the test suite.
   fails the type check and cannot make a stale batch appear fresh.
 - The pattern engine covers the syntax rule contracts need. Lookahead,
   backreferences, and lazy quantifier semantics are out of scope.
-

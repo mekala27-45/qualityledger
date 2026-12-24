@@ -165,3 +165,33 @@ fn changes_use_engine_rule_ids_and_escape_text_identifiers() {
     assert!(text.contains(r"orders.id\nlabel.type"));
     assert!(!text.contains("id\nlabel"));
 }
+
+#[test]
+fn adding_and_removing_checks_matches_the_rule_engine() {
+    use qualityledger::config::parse_config;
+    use qualityledger::rules::run_rules;
+    use qualityledger::table::{load, Format};
+    use std::collections::BTreeSet;
+
+    let old = r#"{"dataset":"orders","columns":[{"name":"id"}]}"#;
+    let new = r#"{"dataset":"orders","reference_time":"2026-12-20","columns":[
+        {"name":"id"},
+        {"name":"amount","type":"number","min":0,
+         "drift":{"baseline":[1,2,3,4,5,6,7,8,9,10]}},
+        {"name":"status","type":"string","unique":true,"pattern":"a+",
+         "allowed_values":["a"],"references":["a"],
+         "categorical_drift":{"baseline":{"a":10},"warn":0.1,"fail":0.2}},
+        {"name":"date","type":"date","max_age_hours":48}
+    ]}"#;
+    let table = load("orders", Format::Csv, "id,amount,status,date\n1,2,a,2026-12-19\n").unwrap();
+    let ids = |contract| {
+        run_rules(&table, &parse_config(contract).unwrap()).into_iter()
+            .map(|result| result.id).collect::<BTreeSet<_>>()
+    };
+    let added: Vec<_> = ids(new).difference(&ids(old)).cloned().collect();
+    let expected = Value::Array(added.into_iter().map(Value::Text).collect());
+    let forward = Fixture::new("forward", old, new).report(&[]);
+    let reverse = Fixture::new("reverse", new, old).report(&[]);
+    assert_eq!(forward.get("added"), Some(&expected));
+    assert_eq!(reverse.get("removed"), Some(&expected));
+}

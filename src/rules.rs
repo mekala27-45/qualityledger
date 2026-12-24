@@ -539,6 +539,10 @@ mod tests {
     fn inclusive_category_thresholds_survive_different_sample_sizes() {
         for (baseline, a, b, threshold) in [
             (r#"{"A":10}"#, 8, 4, 0.20_f64),
+            // Same proportions with the largest allowed baseline total.
+            (r#"{"A":9007199254740991}"#, 10, 5, 0.20),
+            // One shared observation keeps the distance two steps below one.
+            (r#"{"A":1,"C":9007199254740990}"#, 1, 9, f64::from_bits(1.0_f64.to_bits() - 2)),
             (r#"{"A":10}"#, 9, 7, 0.28),
             (r#"{"A":1,"B":11}"#, 4, 12, 0.05),
             (r#"{"A":8,"B":1,"C":1}"#, 10, 0, 1.0 / 9.0),
@@ -555,6 +559,20 @@ mod tests {
                 assert_eq!(drift.metrics[0].1, threshold);
                 assert_eq!(drift.status, expected);
             }
+        }
+    }
+
+    #[test]
+    fn large_category_counts_distinguish_disjoint_from_nearly_disjoint() {
+        let contract = r#"{"columns":[{"name":"status","type":"string",
+            "categorical_drift":{"baseline":{"A":1,"B":1000000000000000},
+            "warn":0.1,"fail":1}}]}"#;
+        for (label, expected) in [("C", Status::Fail), ("A", Status::Warn)] {
+            let csv = format!("status\n{label}\n{}", "D\n".repeat(10));
+            let results = run(&csv, contract);
+            let drift = results.iter().find(|r| r.kind == "categorical_drift").unwrap();
+            assert_eq!(drift.status, expected);
+            assert_eq!(drift.metrics[0].1 == 1.0, label == "C");
         }
     }
 
