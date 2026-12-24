@@ -181,8 +181,8 @@ and metrics. Older entries still
 show a failure if they list the rule in `failed_rules`. Otherwise they
 show `unrecorded`. A newer entry that skipped a check shows
 `not_evaluated`. Unavailable counts are JSON null. A rule with no recorded
-observations exits with code 2. Compare thresholds separately if the
-contract changed between runs.
+observations exits with code 2. To investigate a changed threshold,
+[compare the contracts](#compare-two-contracts) saved for the two runs.
 
 ### Inspect a rule offline
 
@@ -205,6 +205,51 @@ has 9 missing amounts in 100 rows, so the rule warns. The engine keeps
 that count in the JSON `failed` field for scoring. Use the rule status
 to distinguish a warning from a failure. A passing batch can still
 have a positive null rate and a zero `failed` count.
+
+## Compare two contracts
+
+A score can drop after someone tightens a check. Keep the contract and
+lookup files used for each run. History stores results, so it cannot
+reconstruct those inputs on its own.
+
+```sh
+cargo run -- diff examples/status-drift.json examples/status-revised.json --json
+```
+
+The revised contract adds an allowed-values check and lowers the failure
+threshold on the existing drift rule. The report identifies both changes.
+
+```json
+{
+  "dataset": "orders",
+  "added": ["orders.status.allowed_values"],
+  "removed": [],
+  "changed": {"orders.status.categorical_drift": ["fail"]},
+  "settings": []
+}
+```
+
+Omit `--json` for a text summary. Bind lookup tables independently with
+`--old-reference NAME FILE` and `--new-reference NAME FILE`, repeating
+each flag for additional sources. For example, to check the effect of
+refreshing a lookup while keeping the same contract, run
+
+```sh
+cargo run -- diff examples/customer-check.json examples/customer-check.json \
+  --old-reference customers before.csv --new-reference customers after.csv
+```
+
+The comparison uses validated defaults, reports sorted rule IDs and field
+names, and excludes values and lookup keys. Reordering columns, lookup
+rows or allowed values leaves the report unchanged. A numeric baseline
+keeps repeated observations even though their order is ignored. Pattern
+changes compare the pattern text. Global score limits, null tokens and
+reference time appear under `settings`.
+
+A valid comparison exits with code 0 even if rules changed. Invalid inputs,
+unresolved references and different dataset names exit with code 2
+without writing a report. The command reads both snapshots without
+modifying history or either input.
 
 ## Usage
 
@@ -339,6 +384,3 @@ continuous integration next to the test suite.
 - The pattern engine covers the syntax rule contracts need. Lookahead,
   backreferences, and lazy quantifier semantics are out of scope.
 
-## Roadmap
-
-- Contract diffing between runs to show which checks changed.
