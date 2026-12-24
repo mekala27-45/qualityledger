@@ -151,19 +151,16 @@ fn indent(out: &mut String, depth: usize) {
 
 pub fn format_number(n: f64) -> String {
     if n != 0.0 && n.abs() < 1e-6 {
-        // Six decimal places can erase a small, nonzero measurement.
+        // Avoid a long run of leading zeroes for tiny measurements.
         format!("{n:e}")
     } else if n == n.trunc() && n.abs() < 1e15 {
         format!("{}", n as i64)
+    } else if n == n.trunc() {
+        // Keep the exact decimal digits of large integral counts.
+        format!("{n:.0}")
     } else {
-        let mut s = format!("{:.6}", n);
-        while s.contains('.') && s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
-        }
-        s
+        // Rounding a metric here can put it across its rule's threshold.
+        n.to_string()
     }
 }
 
@@ -494,6 +491,17 @@ mod tests {
         assert_eq!(format_number(-0.0), "0");
         assert_eq!(format_number(1e-6), "0.000001");
         assert_eq!(format_number(1.25), "1.25");
+    }
+
+    #[test]
+    fn fractional_metrics_round_trip_without_crossing_thresholds() {
+        for n in [1.0 / 3.0, 2.0 / 3.0, 0.10000001, 1.0 - f64::EPSILON, f64::MAX] {
+            for value in [Value::Number(n), Value::Number(-n)] {
+                assert_eq!(parse(&value.to_compact()).unwrap(), value);
+                assert_eq!(parse(&value.to_pretty()).unwrap(), value);
+            }
+        }
+        assert_eq!(format_number(9_223_372_036_854_775_808.0), "9223372036854775808");
     }
 
     #[test]
