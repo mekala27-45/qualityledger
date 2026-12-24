@@ -150,6 +150,15 @@ pub(crate) fn chi_square_distance(
     baseline: &std::collections::BTreeMap<String, u64>,
     current: &[(usize, &str)],
 ) -> f64 {
+    // Cross products can exceed f64's 53 significant bits even when each
+    // count fits exactly. The baseline total is below 2^53 and the batch
+    // length fits in 64 bits, so even twice their product fits in i128.
+    fn split_count(value: u128) -> (f64, f64) {
+        let high = value as f64;
+        let low = (value as i128 - high as i128) as f64;
+        (high, low)
+    }
+
     // Sorted labels make summation independent of row and contract order.
     let mut bins = std::collections::BTreeMap::<&str, (u64, u64)>::new();
     for (label, &count) in baseline {
@@ -167,15 +176,17 @@ pub(crate) fn chi_square_distance(
         // Subtract counts on a common denominator before rounding to f64.
         let x = u128::from(base) * n;
         let y = u128::from(observed) * m;
-        let delta = x.abs_diff(y) as f64;
-        let weight = (x + y) as f64;
+        let (delta, delta_low) = split_count(x.abs_diff(y));
+        let (weight, weight_low) = split_count(x + y);
         let square = delta * delta;
         let term = square / weight;
 
         // Keep the remainders of the square, division and addition. Rounding
         // each bin separately can turn a 0.20 failure into a warning.
         let remainder = delta.mul_add(delta, -square) + (-term).mul_add(weight, square);
-        correction += remainder / weight;
+        // Include the first-order change in delta^2 / weight from the
+        // bits lost on conversion, before rounding the sum of the bins.
+        correction += (remainder + 2.0 * delta * delta_low - term * weight_low) / weight;
         let next = sum + term;
         correction += if sum >= term {
             (sum - next) + term
@@ -184,9 +195,9 @@ pub(crate) fn chi_square_distance(
         };
         sum = next;
     }
-    let scale = (2 * m * n) as f64;
+    let (scale, scale_low) = split_count(2 * m * n);
     let distance = sum / scale;
-    let remainder = (-distance).mul_add(scale, sum) + correction;
+    let remainder = (-distance).mul_add(scale, sum) + correction - distance * scale_low;
     (distance + remainder / scale).min(1.0)
 }
 
